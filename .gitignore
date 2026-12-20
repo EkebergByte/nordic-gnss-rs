@@ -1,0 +1,19 @@
+# Rust build artifacts
+/target/
+**/*.rs.bk
+
+# Environment secrets (reserved for Phase 5 NTRIP / Kartverket)
+.env
+.env.local
+
+# Heavy raw GNSS data and generated outputs (keep folder via .gitkeep)
+/data/raw/*
+!/data/raw/.gitkeep
+
+# OS & editor files
+.DS_Store
+Thumbs.db
+.vscode/
+.idea/
+*.swp
+*.swo
