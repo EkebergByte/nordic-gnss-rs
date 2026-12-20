@@ -9,6 +9,8 @@
 # Heavy raw GNSS data and generated outputs (keep folder via .gitkeep)
 /data/raw/*
 !/data/raw/.gitkeep
+results_*.csv
+report_*.html
 
 # OS & editor files
 .DS_Store
