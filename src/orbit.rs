@@ -340,7 +340,7 @@ pub fn compute_satellite_state(
     // 9. Corrected longitude of ascending node (using weekly t_oe per IS-GPS-200).
     let omega_k = ephemeris.omega0
         + (ephemeris.omega_dot - OMEGA_EARTH) * tk
-        - OMEGA_EARTH * ephemeris.toe.tow;
+        - OMEGA_EARTH * ephemeris.toe.tow();
 
     // 10. Rotate from orbital plane into ECEF.
     let (sin_omega_k, cos_omega_k) = omega_k.sin_cos();
