@@ -1,14 +1,18 @@
-//! GPS time representation `(week, tow)`, calendar conversion, and week rollover handling.
+//! GPS time representation `(week, tow_seconds, tow_subsecond)`, calendar conversion,
+//! and week rollover handling.
 //!
 //! GPS Time (GPST) is a continuous atomic time scale starting at `1980-01-06 00:00:00`
-//! with **no leap seconds**. Representing time as `(week: i32, tow: f64)` keeps `tow`
-//! bounded in `[0.0, 604_800.0)`, preserving sub-nanosecond (`~1e-10 s`) precision in `f64`.
+//! with **no leap seconds**. Splitting Time of Week into exact whole seconds
+//! (`tow_seconds: u32` in `0..604_800`) and a fractional part (`tow_subsecond: f64` in `[0.0, 1.0)`)
+//! preserves full 53-bit `f64` mantissa precision (`~1.1e-16 s`, sub-femtosecond) even
+//! at the end of a GPS week (`604_799.999... s`), eliminating floating-point cancellation
+//! across week rollovers and preparing the engine for future centimeter/millimeter RTK.
 
 use std::error::Error;
 use std::fmt;
 
 use crate::constants::{
-    GPS_EPOCH_JDN, HALF_WEEK_SECONDS, SECONDS_PER_DAY, SECONDS_PER_WEEK,
+    GPS_EPOCH_JDN, HALF_WEEK_SECONDS, SECONDS_PER_DAY_I64, SECONDS_PER_WEEK, SECONDS_PER_WEEK_I64,
 };
 
 /// Error returned when a GPS time operation receives invalid or out-of-range input.
@@ -41,7 +45,7 @@ impl fmt::Display for TimeError {
             Self::WeekOverflow { week, shift } => {
                 write!(
                     f,
-                    "[time::GpsTime::new] GPS week i32 overflow: week={week}, week_shift={shift}"
+                    "[time::GpsTime] GPS week/seconds integer overflow: week={week}, shift={shift}"
                 )
             }
         }
@@ -50,20 +54,90 @@ impl fmt::Display for TimeError {
 
 impl Error for TimeError {}
 
-/// Continuous GPS timestamp represented as `(week, tow)`.
+/// Continuous high-precision GPS timestamp represented as `(week, tow_seconds, tow_subsecond)`.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct GpsTime {
     /// Full GPS week number since 1980-01-06 (unwrapped, not modulo 1024).
     pub week: i32,
-    /// Time of Week [s], normalized to `[0.0, 604_800.0)`.
-    pub tow: f64,
+    /// Whole seconds of the GPS week, normalized to `0..604_800`.
+    pub tow_seconds: u32,
+    /// Fractional part of the second [s], normalized to `[0.0, 1.0)`.
+    pub tow_subsecond: f64,
 }
 
 impl GpsTime {
-    /// Creates a normalized [`GpsTime`] with `tow` wrapped into `[0.0, 604_800.0)`.
+    /// Creates a normalized [`GpsTime`] from exact integer seconds and a fractional part.
     ///
-    /// Rejects non-finite `tow` (`NaN`, `±inf`) and week integer overflows instead of
-    /// silently producing corrupted timestamps or panicking.
+    /// Handles arbitrary positive or negative `tow_seconds` and `tow_subsecond` values
+    /// (including week rollovers and `f64` boundary rounding) without losing subsecond precision.
+    pub fn from_parts(week: i32, tow_seconds: i64, tow_subsecond: f64) -> Result<Self, TimeError> {
+        if !tow_subsecond.is_finite() {
+            return Err(TimeError::NonFiniteSeconds {
+                context: "GpsTime::from_parts",
+                value: tow_subsecond,
+            });
+        }
+
+        let extra_whole_f = tow_subsecond.floor();
+        // Bound check before casting f64 -> i64 (avoid saturating cast UB-like logic errors).
+        const MAX_SAFE_I64_F: f64 = 9.0e18;
+        if extra_whole_f.abs() > MAX_SAFE_I64_F {
+            return Err(TimeError::WeekOverflow {
+                week,
+                shift: extra_whole_f / SECONDS_PER_WEEK,
+            });
+        }
+
+        let extra_whole = extra_whole_f as i64;
+        let mut frac = tow_subsecond - extra_whole_f;
+        let mut total_sec = tow_seconds
+            .checked_add(extra_whole)
+            .ok_or(TimeError::WeekOverflow {
+                week,
+                shift: extra_whole_f / SECONDS_PER_WEEK,
+            })?;
+
+        // Guard against f64 rounding landing on exact 1.0 (e.g. -1e-17 + 1.0 == 1.0).
+        if frac >= 1.0 {
+            frac -= 1.0;
+            total_sec = total_sec
+                .checked_add(1)
+                .ok_or(TimeError::WeekOverflow { week, shift: 1.0 })?;
+        } else if frac < 0.0 {
+            frac += 1.0;
+            total_sec = total_sec
+                .checked_sub(1)
+                .ok_or(TimeError::WeekOverflow { week, shift: -1.0 })?;
+        }
+
+        // Canonicalize -0.0 to +0.0.
+        if frac == 0.0 {
+            frac = 0.0;
+        }
+
+        // Exact Euclidean division handles negative total_sec across week boundaries cleanly.
+        let week_shift = total_sec.div_euclid(SECONDS_PER_WEEK_I64);
+        let norm_tow_seconds = total_sec.rem_euclid(SECONDS_PER_WEEK_I64) as u32;
+
+        let norm_week_i64 = (week as i64)
+            .checked_add(week_shift)
+            .ok_or(TimeError::WeekOverflow {
+                week,
+                shift: week_shift as f64,
+            })?;
+        let norm_week = i32::try_from(norm_week_i64).map_err(|_| TimeError::WeekOverflow {
+            week,
+            shift: week_shift as f64,
+        })?;
+
+        Ok(Self {
+            week: norm_week,
+            tow_seconds: norm_tow_seconds,
+            tow_subsecond: frac,
+        })
+    }
+
+    /// Creates a normalized [`GpsTime`] from `(week, tow)` where `tow` is given as a single `f64` [s].
     pub fn new(week: i32, tow: f64) -> Result<Self, TimeError> {
         if !tow.is_finite() {
             return Err(TimeError::NonFiniteSeconds {
@@ -72,58 +146,29 @@ impl GpsTime {
             });
         }
 
-        let week_shift_f = (tow / SECONDS_PER_WEEK).floor();
-        if week_shift_f < (i32::MIN as f64) || week_shift_f > (i32::MAX as f64) {
+        const MAX_SAFE_I64_F: f64 = 9.0e18;
+        let whole_f = tow.floor();
+        if whole_f.abs() > MAX_SAFE_I64_F {
             return Err(TimeError::WeekOverflow {
                 week,
-                shift: week_shift_f,
+                shift: whole_f / SECONDS_PER_WEEK,
             });
         }
 
-        let week_shift = week_shift_f as i32;
-        let mut norm_week = week
-            .checked_add(week_shift)
-            .ok_or(TimeError::WeekOverflow {
-                week,
-                shift: week_shift_f,
-            })?;
-        let mut norm_tow = tow - week_shift_f * SECONDS_PER_WEEK;
+        let whole = whole_f as i64;
+        let frac = tow - whole_f;
+        Self::from_parts(week, whole, frac)
+    }
 
-        // Guard against f64 rounding landing on exact boundary (e.g. -1e-16 + 604800.0 == 604800.0).
-        if norm_tow >= SECONDS_PER_WEEK {
-            norm_tow -= SECONDS_PER_WEEK;
-            norm_week = norm_week
-                .checked_add(1)
-                .ok_or(TimeError::WeekOverflow {
-                    week: norm_week,
-                    shift: 1.0,
-                })?;
-        } else if norm_tow < 0.0 {
-            norm_tow += SECONDS_PER_WEEK;
-            norm_week = norm_week
-                .checked_sub(1)
-                .ok_or(TimeError::WeekOverflow {
-                    week: norm_week,
-                    shift: -1.0,
-                })?;
-        }
-
-        // Canonicalize -0.0 to +0.0.
-        if norm_tow == 0.0 {
-            norm_tow = 0.0;
-        }
-
-        Ok(Self {
-            week: norm_week,
-            tow: norm_tow,
-        })
+    /// Returns total Time of Week [s] as a single `f64` (convenience accessor for formulas like `Ω_k`).
+    pub fn tow(self) -> f64 {
+        self.tow_seconds as f64 + self.tow_subsecond
     }
 
     /// Converts a Gregorian calendar timestamp in GPST (as found in RINEX 3.04) to [`GpsTime`].
     ///
-    /// Validates the date (including Gregorian leap-year rules) and time-of-day bounds:
-    /// `year >= 1583`, `month` in `1..=12`, `day` in `1..=days_in_month`, `hour` in `0..=23`,
-    /// `min` in `0..=59`, and finite `sec` in `[0.0, 60.0)`.
+    /// Computes whole seconds purely in `i64` so subsecond digits from RINEX are never rounded
+    /// against large week-second magnitudes.
     pub fn from_calendar(
         year: i32,
         month: u32,
@@ -154,17 +199,21 @@ impl GpsTime {
             week: 0,
             shift: week_i64 as f64,
         })?;
-        let day_of_week = days_since_gps_epoch.rem_euclid(7) as f64;
+        let day_of_week = days_since_gps_epoch.rem_euclid(7);
 
-        let tow = day_of_week * SECONDS_PER_DAY
-            + (hour as f64) * 3600.0
-            + (min as f64) * 60.0
-            + sec;
+        let sec_whole = sec.floor() as i64;
+        let sec_frac = sec - (sec_whole as f64);
 
-        Self::new(week, tow)
+        let tow_seconds = day_of_week * SECONDS_PER_DAY_I64
+            + (hour as i64) * 3600
+            + (min as i64) * 60
+            + sec_whole;
+
+        Self::from_parts(week, tow_seconds, sec_frac)
     }
 
-    /// Returns a new [`GpsTime`] shifted by `dt` seconds (positive or negative).
+    /// Returns a new [`GpsTime`] shifted by `dt` seconds (positive or negative)
+    /// while preserving full subsecond precision across week boundaries.
     pub fn add_seconds(self, dt: f64) -> Result<Self, TimeError> {
         if !dt.is_finite() {
             return Err(TimeError::NonFiniteSeconds {
@@ -172,13 +221,38 @@ impl GpsTime {
                 value: dt,
             });
         }
-        Self::new(self.week, self.tow + dt)
+
+        const MAX_SAFE_I64_F: f64 = 9.0e18;
+        let dt_whole_f = dt.floor();
+        if dt_whole_f.abs() > MAX_SAFE_I64_F {
+            return Err(TimeError::WeekOverflow {
+                week: self.week,
+                shift: dt_whole_f / SECONDS_PER_WEEK,
+            });
+        }
+
+        let dt_whole = dt_whole_f as i64;
+        let dt_frac = dt - dt_whole_f;
+
+        let new_whole = (self.tow_seconds as i64)
+            .checked_add(dt_whole)
+            .ok_or(TimeError::WeekOverflow {
+                week: self.week,
+                shift: dt_whole_f / SECONDS_PER_WEEK,
+            })?;
+
+        Self::from_parts(self.week, new_whole, self.tow_subsecond + dt_frac)
     }
 
     /// Exact signed difference `self - other` in seconds.
+    ///
+    /// Computes week and whole-second differences in exact `i64` first, then adds the
+    /// subsecond difference, preserving picosecond/femtosecond accuracy for nearby epochs.
     pub fn diff_seconds(self, other: Self) -> f64 {
-        let week_diff = (self.week as i64 - other.week as i64) as f64;
-        week_diff * SECONDS_PER_WEEK + (self.tow - other.tow)
+        let week_diff = self.week as i64 - other.week as i64;
+        let sec_diff = self.tow_seconds as i64 - other.tow_seconds as i64;
+        let whole_diff = week_diff * SECONDS_PER_WEEK_I64 + sec_diff;
+        (whole_diff as f64) + (self.tow_subsecond - other.tow_subsecond)
     }
 }
 
