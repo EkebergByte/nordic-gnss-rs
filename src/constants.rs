@@ -13,8 +13,14 @@ pub const SPEED_OF_LIGHT: f64 = 299_792_458.0;
 /// Number of seconds in one solar day [s].
 pub const SECONDS_PER_DAY: f64 = 86_400.0;
 
+/// Exact integer number of seconds in one solar day [s].
+pub const SECONDS_PER_DAY_I64: i64 = 86_400;
+
 /// Number of seconds in one GPS week (7 * 86,400) [s].
 pub const SECONDS_PER_WEEK: f64 = 604_800.0;
+
+/// Exact integer number of seconds in one GPS week (7 * 86,400) [s].
+pub const SECONDS_PER_WEEK_I64: i64 = 604_800;
 
 /// Half of a GPS week [s], used to wrap time differences into [-302400, 302400].
 pub const HALF_WEEK_SECONDS: f64 = 302_400.0;
