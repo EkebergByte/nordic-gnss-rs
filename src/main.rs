@@ -35,20 +35,20 @@ struct CliArgs {
 fn print_usage() {
     eprintln!(
         "nordic-gnss — Deterministic GPS L1 Single Point Positioning (SPP) engine\n\n\
+         Quick Start (zero arguments needed — runs Oslo by default):\n  \
+         cargo run --release              # Oslo, Norway (OSLS)\n  \
+         cargo run --release -- ALIC      # Alice Springs, Australia\n  \
+         cargo run --release -- CAS1      # Casey Station, Antarctica\n\n\
          Usage:\n  \
-         nordic-gnss --station <CODE> [--dir <path>] [--out <csv>] [--mask <deg>] [--ref-xyz <X,Y,Z>]\n  \
-         nordic-gnss <obs.rnx> <nav.rnx> [--out <csv>] [--mask <deg>] [--ref-xyz <X,Y,Z>]\n\n\
-         Quick Start (bundled 2-hour real IGS/EPN samples):\n  \
-         cargo run --release -- --station OSLS    # Oslo, Norway (Kartverket / EPN)\n  \
-         cargo run --release -- --station ALIC    # Alice Springs, Australia (IGS)\n  \
-         cargo run --release -- --station CAS1    # Casey Station, Antarctica (IGS)\n\n\
+         nordic-gnss [CODE] [--dir <path>] [--out <csv>] [--mask <deg>] [--ref-xyz <X,Y,Z>] [--no-open]\n  \
+         nordic-gnss <obs.rnx> <nav.rnx> [--out <csv>] [--mask <deg>] [--ref-xyz <X,Y,Z>] [--no-open]\n\n\
          Options:\n  \
-         --station <CODE>   Auto-find station observation & BRDC navigation files (checks data/raw, then data/samples)\n  \
-         --dir <path>       Custom directory to search when using --station\n  \
-         --out <path>       Export per-epoch positions, ENU errors, and DOP to a CSV file\n  \
-         --mask <deg>       Minimum satellite elevation angle above horizon in degrees (default: {DEFAULT_ELEVATION_MASK_DEG})\n  \
+         --station <CODE>   Explicit station code (same as passing CODE directly)\n  \
+         --dir <path>       Custom directory to search for station files\n  \
+         --out <path>       Export per-epoch positions, ENU errors, and DOP to CSV\n  \
+         --mask <deg>       Minimum satellite elevation angle above horizon [deg] (default: {DEFAULT_ELEVATION_MASK_DEG})\n  \
          --ref-xyz <X,Y,Z>  Known reference ECEF coordinates [m] (default: APPROX POSITION XYZ from RINEX header)\n  \
-         --no-open          Generate HTML map report without automatically opening the browser"
+         --no-open          Generate HTML 3D report without automatically opening the browser"
     );
 }
 
@@ -120,7 +120,7 @@ fn discover_station_files(dir: &Path, station_code: &str) -> Result<(PathBuf, Pa
 
 fn parse_args() -> Result<CliArgs, String> {
     let args: Vec<String> = env::args().skip(1).collect();
-    if args.is_empty() || args.iter().any(|a| a == "-h" || a == "--help") {
+    if args.iter().any(|a| a == "-h" || a == "--help") {
         print_usage();
         process::exit(0);
     }
@@ -194,7 +194,17 @@ fn parse_args() -> Result<CliArgs, String> {
         i += 1;
     }
 
-    let (station_label, obs_path, nav_path) = if let Some(code) = station {
+    let station_code = station.or_else(|| {
+        if positional.is_empty() {
+            Some("OSLS".to_string())
+        } else if positional.len() == 1 {
+            Some(positional[0].clone())
+        } else {
+            None
+        }
+    });
+
+    let (station_label, obs_path, nav_path) = if let Some(code) = station_code {
         let (obs, nav) = if let Some(dir) = custom_dir {
             discover_station_files(&dir, &code)?
         } else {
@@ -212,7 +222,7 @@ fn parse_args() -> Result<CliArgs, String> {
             .unwrap_or_else(|| "STATION".to_string());
         (label, obs, PathBuf::from(&positional[1]))
     } else {
-        return Err("provide either --station <CODE> or both <obs.rnx> and <nav.rnx>".to_string());
+        return Err("provide [CODE] (e.g. OSLS) or both <obs.rnx> and <nav.rnx>".to_string());
     };
 
     Ok(CliArgs {
