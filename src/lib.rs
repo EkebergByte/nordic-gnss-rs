@@ -12,6 +12,7 @@ pub mod constants;
 pub mod coords;
 pub mod metrics;
 pub mod orbit;
+pub mod report;
 pub mod rinex;
 pub mod solver;
 pub mod time;
