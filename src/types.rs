@@ -240,6 +240,8 @@ pub struct EpochSolution {
     pub residuals_m: Vec<f64>,
     /// Number of satellites included in the final least-squares solution.
     pub satellites_used: usize,
+    /// States of the satellites included in the final solution (ECEF position & clock bias).
+    pub satellites: Vec<SatelliteState>,
     /// Number of Gauss-Newton iterations executed until convergence.
     pub iterations: usize,
 }
