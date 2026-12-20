@@ -65,11 +65,34 @@ Run `cargo run --release -- --help` to see all options:
 | `--ref-xyz <X,Y,Z>` | Override ground-truth ECEF coordinates [m] (defaults to `APPROX POSITION XYZ` from the RINEX header). |
 | `--no-open` | Generate the interactive 3D HTML report without opening the browser. |
 
-**Using your own full 24h RINEX 3.04 data:** drop uncompressed `.rnx` observation and `BRDC*.rnx` navigation files from [BKG EPN](https://igs.bkg.bund.de/root_ftp/EUREF/obs/) or [BKG IGS](https://igs.bkg.bund.de/root_ftp/IGS/obs/) into `data/raw/` (gitignored) and run `cargo run --release -- <CODE>`, or pass file paths directly:
+### Downloading Full 24h Data for Any Station Worldwide
 
-```bash
-cargo run --release -- path/to/station.rnx path/to/brdc.rnx --out results.csv
-```
+No account or API key is required. All files are publicly available via HTTPS from the **BKG GNSS Data Center**:
+
+| Data Type | Archive URL (browse `YYYY/DDD/`, e.g. `2026/350/`) | Example Filename |
+| :--- | :--- | :--- |
+| **European Stations (EPN)** — Oslo (`OSLS`), Tromsø (`TROM`), Warsaw (`JOZ2`), etc. | https://igs.bkg.bund.de/root_ftp/EUREF/obs/ | `OSLS00NOR_R_20263500000_01D_30S_MO.crx.gz` |
+| **Global Stations (IGS)** — Australia (`ALIC`), Antarctica (`CAS1`), Svalbard (`NYA2`), etc. | https://igs.bkg.bund.de/root_ftp/IGS/obs/ | `ALIC00AUS_R_20263500000_01D_30S_MO.crx.gz` |
+| **Global GPS Broadcast Orbits (`BRDC`)** — *one file works for all stations on Earth for that day* | https://igs.bkg.bund.de/root_ftp/IGS/BRDC/ | `BRDC00IGS_R_20263500000_01D_MN.rnx.gz` |
+
+**Step-by-step setup:**
+1. Pick any year and day-of-year folder (`YYYY/DDD/`, e.g. `2026/350/`) and download **two files from the same day** into `data/raw/` (gitignored):
+   - One station observation file (`*_01D_30S_MO.crx.gz`),
+   - One global broadcast navigation file (`BRDC00IGS_R_*_01D_MN.rnx.gz`).
+2. Decompress both files to plain `.rnx` (`.crx.gz` uses gzip + Hatanaka Compact RINEX; Python's `hatanaka` package unpacks both `.crx.gz` and `.rnx.gz` in one step):
+   ```bash
+   pip install hatanaka
+   python -c "import glob, hatanaka; [hatanaka.decompress_on_disk(f, delete=True) for f in glob.glob('data/raw/*.gz')]"
+   ```
+   *(Alternatively, use `gzip -d` followed by `crx2rnx` from RNXCMP.)*
+3. Run the engine with the 4-letter station code (it automatically picks up the files from `data/raw/`):
+   ```bash
+   cargo run --release -- TROM
+   ```
+   Or pass explicit paths directly:
+   ```bash
+   cargo run --release -- path/to/station.rnx path/to/brdc.rnx --out results.csv
+   ```
 
 ---
 
