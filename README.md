@@ -172,35 +172,7 @@ Q_{\mathrm{ENU}} = R_{\mathrm{ENU}}\, Q_{xyz}\, R_{\mathrm{ENU}}^T, \qquad Q_{\m
 
 ---
 
-## Numerical Safeguards & Engineering Highlights
-
-Every module was stress-tested against extreme boundary conditions (`cargo test`, 13 adversarial stress tests):
-
-- **Sub-femtosecond split-integer GPS time (`src/time.rs`):** Instead of storing `tow` as a single `f64` (which loses 19 bits of mantissa near `604,800 s`, leaving approx. `1.16e-10 s` ULP), `GpsTime` stores `(week: i32, tow_seconds: u32, tow_subsecond: f64)` with `tow_subsecond` in `[0, 1)`. This preserves full 53-bit precision (approx. `1.11e-16 s` ULP, $10^6\times$ better across week rollovers) and is already ready for future centimeter RTK.
-- **$O(1)$ week-rollover wrapping:** `wrap_week_diff` uses closed-form modular arithmetic instead of a `while` loop, preventing ULP-induced infinite hangs on extreme finite inputs like `1e25`.
-- **Pole-safe & Arctic-safe geodesy (`src/coords.rs`):** Avoids division by $\cos\varphi$ during iteration, switches height formulas at $|\varphi| = 45^\circ$ (using $Z/\sin\varphi$ for Oslo, Tromsø, Svalbard, and Antarctica), explicitly rejects the Earth-center singularity `(0, 0, 0)`, and enforces ECEF/WGS84 consistency via `ReferencePoint`.
-- **Singularity & degeneracy detection (`src/solver.rs`):** Partial pivoting in `invert_4x4` explicitly catches rank-deficient geometries (such as the textbook degenerate cone where all satellites share equal elevation and $\mathrm{rank}(H) = 3$).
-- **Overflow-safe statistics (`src/metrics.rs`):** `rmse` uses max-norm scaling (immune to overflow/underflow from `1e-200` to `1e200`), `compute_dop` validates positive semi-definiteness and trace invariance, and all `NaN`/`inf` inputs are rejected explicitly with `[module::fn]` error context.
-- **Real-world RINEX 3.04 parser (`src/rinex.rs`):** Handles multi-line `SYS / # / OBS TYPES`, Fortran `D`/`d` exponents, stripped trailing spaces, mid-file special events (`epoch_flag > 1`), and mixed multi-GNSS `BRDC` files (4-line `R/S` and 8-line `G/E/C/J/I` records).
-
----
-
-## Architecture & Roadmap
-
-```text
-src/
-├── lib.rs         # Public crate API
-├── main.rs        # CLI (zero-arg default, station auto-discovery, CSV/HTML export)
-├── constants.rs   # Exact WGS84 & IS-GPS-200 physical constants and tolerances
-├── types.rs       # Vec3, Geodetic, Enu, AzEl, SatelliteState, Dop, EpochSolution
-├── time.rs        # Split-integer GPS time (sub-femtosecond precision), Fliegel-Van Flandern JDN
-├── coords.rs      # Pole-safe ECEF <-> WGS84, R_ENU, azimuth & elevation
-├── orbit.rs       # IS-GPS-200 broadcast ephemeris & Newton-Raphson Kepler solver
-├── rinex.rs       # RINEX 3.04 .obs and multi-GNSS .nav parser
-├── solver.rs      # Gauss-Newton SPP solver & custom 4x4 Gauss-Jordan inverter
-├── metrics.rs     # DOP covariance propagation, overflow-safe RMSE/P95, CSV export
-└── report.rs      # Standalone 3D Three.js orbital globe & telemetry sheet generator
-```
+## Roadmap
 
 - [x] **Phase 1 — Bare GPS L1 SPP:** RINEX 3.04 parser, Kepler orbits, Gauss-Newton WLS/OLS in ECEF, WGS84/ENU, DOP, validation across Norway/Australia/Antarctica, 3D telemetry viewer.
 - [ ] **Phase 2 — Physics & Error Budget:** Sagnac Earth rotation, Einstein relativistic clock correction, Saastamoinen troposphere, dual-frequency Ionosphere-Free (L1/L2), elevation weighting, and full ablation study table.
