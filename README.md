@@ -174,11 +174,13 @@ Q_{\mathrm{ENU}} = R_{\mathrm{ENU}}\, Q_{xyz}\, R_{\mathrm{ENU}}^T, \qquad Q_{\m
 
 ## Roadmap
 
-- [x] **Phase 1 — Bare GPS L1 SPP:** RINEX 3.04 parser, Kepler orbits, Gauss-Newton WLS/OLS in ECEF, WGS84/ENU, DOP, validation across Norway/Australia/Antarctica, 3D telemetry viewer.
-- [ ] **Phase 2 — Physics & Error Budget:** Sagnac Earth rotation, Einstein relativistic clock correction, Saastamoinen troposphere, dual-frequency Ionosphere-Free (L1/L2), elevation weighting, and full ablation study table.
-- [ ] **Phase 3 — Dynamics & Smartphone Data:** Extended Kalman Filter (EKF) with Doppler velocity, Differential GNSS (DGNSS) from `OSLS`, and raw Google GNSSLogger walks in Oslo.
-- [ ] **Phase 4 — Resilience & Security:** Huber M-estimator / RANSAC for urban multipath + RAIM ($\chi^2$ residual & Doppler consistency checks) for jamming/spoofing detection.
-- [ ] **Phase 5 — Advanced:** Carrier-phase RTK (centimeter-level accuracy), Multi-GNSS (Galileo + Arctic), or live NTRIP/RTCM 3.2 streaming.
+| Phase | Status | Scope |
+| :--- | :---: | :--- |
+| **Phase 1 — Bare GPS L1 SPP** | ![Done](https://img.shields.io/badge/DONE-10b981?style=flat-square) | RINEX 3.04 parser, Kepler orbits, Gauss-Newton LS in ECEF, WGS84/ENU, DOP, blind validation across Norway/Australia/Antarctica, 3D telemetry viewer. |
+| **Phase 2 — Physics & Error Budget** | ![Next](https://img.shields.io/badge/NEXT-ff6b2b?style=flat-square) | Sagnac Earth rotation, Einstein relativistic clock correction, Saastamoinen troposphere, dual-frequency Ionosphere-Free (L1/L2), elevation weighting, ablation study table. |
+| **Phase 3 — Dynamics & Smartphone** | ![Planned](https://img.shields.io/badge/PLANNED-525252?style=flat-square) | Extended Kalman Filter (EKF) with Doppler velocity, Differential GNSS (DGNSS) from `OSLS`, raw Google GNSSLogger walks in Oslo. |
+| **Phase 4 — Resilience & Security** | ![Planned](https://img.shields.io/badge/PLANNED-525252?style=flat-square) | Huber M-estimator / RANSAC for urban multipath + RAIM ($\chi^2$ residual & Doppler consistency checks) for jamming/spoofing detection. |
+| **Phase 5 — Advanced** | ![Planned](https://img.shields.io/badge/PLANNED-525252?style=flat-square) | Carrier-phase RTK (centimeter-level accuracy), Multi-GNSS (Galileo + Arctic), or live NTRIP/RTCM 3.2 streaming. |
 
 ---
 
