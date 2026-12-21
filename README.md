@@ -15,6 +15,8 @@
 
 `nordic-gnss-rs` computes receiver positions directly from raw **RINEX 3.04** satellite observations and broadcast ephemerides without relying on RTKLIB, linear algebra crates, or black-box APIs. Every equation — from Keplerian orbital mechanics and nonlinear Gauss-Newton least squares to ellipsoidal geodesy and covariance propagation — is implemented explicitly, deterministically, and validated against millimeter-accurate permanent geodetic stations (Kartverket / EPN / IGS).
 
+> **In plain English (Phase 1):** The engine takes raw radio signal measurements from GPS satellites orbiting 20,200 km above Earth, uses orbital mechanics and matrix math to calculate the position of any reference station on the planet starting from `(0, 0, 0)`, and compares that estimate against the station's true known coordinates to measure the exact error in meters.
+
 ---
 
 ## Visual Output (Interactive 3D Telemetry Report)
