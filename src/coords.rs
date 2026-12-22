@@ -206,6 +206,30 @@ pub fn ecef_to_enu(ecef: Vec3, reference: &ReferencePoint) -> Result<Enu, CoordE
     Ok(Enu::new(east_m, north_m, up_m))
 }
 
+/// Transforms a local ENU offset vector [m] relative to `reference` back into ECEF [m]
+/// via the inverse (transpose) rotation `ecef = reference.ecef + R_ENU^T * enu`.
+pub fn enu_to_ecef(enu: Enu, reference: &ReferencePoint) -> Result<Vec3, CoordError> {
+    if !enu.east_m.is_finite() || !enu.north_m.is_finite() || !enu.up_m.is_finite() {
+        return Err(CoordError::NonFiniteInput {
+            context: "enu_to_ecef",
+        });
+    }
+
+    let r = enu_rotation_matrix(reference.geo.lat_rad, reference.geo.lon_rad);
+    let dx = r[0][0] * enu.east_m + r[1][0] * enu.north_m + r[2][0] * enu.up_m;
+    let dy = r[0][1] * enu.east_m + r[1][1] * enu.north_m + r[2][1] * enu.up_m;
+    let dz = r[0][2] * enu.east_m + r[1][2] * enu.north_m + r[2][2] * enu.up_m;
+
+    let ecef = reference.ecef + Vec3::new(dx, dy, dz);
+    if !ecef.is_finite() {
+        return Err(CoordError::NonFiniteInput {
+            context: "enu_to_ecef",
+        });
+    }
+
+    Ok(ecef)
+}
+
 /// Computes satellite azimuth (clockwise from North, in `[0, 2π)`) and elevation
 /// (above the local horizon, in `[-π/2, π/2]`) as seen from `receiver_ecef`.
 pub fn compute_az_el(receiver_ecef: Vec3, satellite_ecef: Vec3) -> Result<AzEl, CoordError> {

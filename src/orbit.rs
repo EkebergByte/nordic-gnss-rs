@@ -379,15 +379,21 @@ pub fn compute_satellite_state(
     })
 }
 
-/// Selects the closest healthy, valid (`|t - t_oe| <= 7200 s`) ephemeris for a GPS PRN.
+/// Selects the closest ephemeris in time (`|t - t_oe| <= 7200 s`) for a GPS PRN and
+/// validates it.
+///
+/// Integrity safeguard: the closest-in-time ephemeris is selected before checking
+/// health or parameter validity. If the most current broadcast ephemeris flags the
+/// satellite as unhealthy (`satellite_health != 0`) or invalid, this function returns
+/// `None` rather than silently falling back to an older healthy ephemeris.
 pub fn select_ephemeris<'a>(
     ephemerides: &'a [GpsEphemeris],
     prn: u8,
     t: GpsTime,
 ) -> Option<&'a GpsEphemeris> {
-    ephemerides
+    let (closest, _) = ephemerides
         .iter()
-        .filter(|eph| eph.prn == prn && eph.validate().is_ok())
+        .filter(|eph| eph.prn == prn)
         .filter_map(|eph| {
             let age_s = t.diff_seconds(eph.toe).abs();
             if age_s <= MAX_EPHEMERIS_AGE_S {
@@ -396,6 +402,11 @@ pub fn select_ephemeris<'a>(
                 None
             }
         })
-        .min_by(|(_, age_a), (_, age_b)| age_a.total_cmp(age_b))
-        .map(|(eph, _)| eph)
+        .min_by(|(_, age_a), (_, age_b)| age_a.total_cmp(age_b))?;
+
+    if closest.validate().is_ok() {
+        Some(closest)
+    } else {
+        None
+    }
 }

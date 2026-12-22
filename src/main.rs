@@ -12,7 +12,7 @@ use std::path::{Path, PathBuf};
 use std::process::{self, Command};
 
 use nordic_gnss::constants::DEFAULT_ELEVATION_MASK_DEG;
-use nordic_gnss::coords::{ecef_to_enu, ecef_to_geodetic, ReferencePoint};
+use nordic_gnss::coords::{ecef_to_enu, ecef_to_geodetic, enu_to_ecef, ReferencePoint};
 use nordic_gnss::metrics::{
     compute_dop, compute_validation_report, write_epochs_csv, EpochRecord, ValidationReport,
 };
@@ -450,10 +450,10 @@ fn run(cli: CliArgs) -> Result<(), Box<dyn std::error::Error>> {
         ephemerides.len()
     );
 
-    let reference = match cli.ref_ecef_override.or(obs_file.approx_position_ecef) {
+    let reference = match cli.ref_ecef_override {
         Some(ref_ecef) => {
             let rp = ReferencePoint::from_ecef(ref_ecef)?;
-            println!("\n[Ground Truth — Known Reference Station Position]");
+            println!("\n[Ground Truth — User Override Reference Position (--ref-xyz)]");
             println!(
                 "  ECEF (Earth-Centered)     : X={:.3} m, Y={:.3} m, Z={:.3} m",
                 rp.ecef.x, rp.ecef.y, rp.ecef.z
@@ -466,12 +466,48 @@ fn run(cli: CliArgs) -> Result<(), Box<dyn std::error::Error>> {
             );
             Some(rp)
         }
-        None => {
-            eprintln!(
-                "[main] warning: no reference position (--ref-xyz or APPROX POSITION XYZ); ENU accuracy metrics skipped"
-            );
-            None
-        }
+        None => match obs_file.approx_position_ecef {
+            Some(marker_ecef) if marker_ecef.norm() < 1.0 => {
+                eprintln!(
+                    "[main] info: APPROX POSITION XYZ is (0, 0, 0) (kinematic/rover file); ENU accuracy metrics skipped"
+                );
+                None
+            }
+            Some(marker_ecef) => {
+                let marker_rp = ReferencePoint::from_ecef(marker_ecef)?;
+                let (rp, applied_delta) = match obs_file.antenna_delta_enu {
+                    Some(delta) if delta.norm_3d() > 0.0 => {
+                        let arp_ecef = enu_to_ecef(delta, &marker_rp)?;
+                        (ReferencePoint::from_ecef(arp_ecef)?, Some(delta))
+                    }
+                    _ => (marker_rp, None),
+                };
+                println!("\n[Ground Truth — Known Reference Station Position (ARP)]");
+                println!(
+                    "  ECEF (Earth-Centered)     : X={:.3} m, Y={:.3} m, Z={:.3} m",
+                    rp.ecef.x, rp.ecef.y, rp.ecef.z
+                );
+                println!(
+                    "  WGS84 (Lat / Lon / Alt)   : {:.6}°, {:.6}°, {:.2} m",
+                    rp.geo.lat_deg(),
+                    rp.geo.lon_deg(),
+                    rp.geo.height_m
+                );
+                if let Some(delta) = applied_delta {
+                    println!(
+                        "  Antenna Delta (H / E / N) : +{:.4} m Up, {:+.4} m E, {:+.4} m N (applied to marker)",
+                        delta.up_m, delta.east_m, delta.north_m
+                    );
+                }
+                Some(rp)
+            }
+            None => {
+                eprintln!(
+                    "[main] warning: no reference position (--ref-xyz or APPROX POSITION XYZ); ENU accuracy metrics skipped"
+                );
+                None
+            }
+        },
     };
 
     if cli.mode == RunMode::Ablation {
