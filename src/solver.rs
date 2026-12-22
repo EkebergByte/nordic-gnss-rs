@@ -27,6 +27,11 @@ const SINGULAR_PIVOT_THRESHOLD: f64 = 1e-12;
 /// (safely outside the Earth-center singularity for geodetic/tropospheric evaluation).
 const SURFACE_RADIUS_THRESHOLD_M: f64 = 1_000_000.0;
 
+/// Maximum acceptable geometric PDOP before rejecting an epoch as numerically singular.
+/// Guards against near-coplanar 4-satellite geometries where `H^T W H` has tiny non-zero
+/// pivots (> 1e-12) but amplifies errors by 10^3..10^6x.
+const MAX_ACCEPTABLE_PDOP: f64 = 1_000.0;
+
 /// Error returned when Single Point Positioning fails for an epoch.
 #[derive(Debug, Clone, PartialEq)]
 pub enum SolverError {
@@ -248,6 +253,7 @@ pub fn solve_single_point_positioning_with_config(
         if !sat.pos_ecef.is_finite()
             || !sat.clock_bias_s.is_finite()
             || !sat.relativistic_clock_s.is_finite()
+            || !sat.tgd_s.is_finite()
         {
             return Err(SolverError::InvalidInput {
                 reason: "satellite state contains non-finite position or clock bias",
@@ -297,11 +303,20 @@ pub fn solve_single_point_positioning_with_config(
                 });
             }
 
-            let sat_clock_s = if config.use_relativity {
-                sat.clock_bias_s + sat.relativistic_clock_s
+            // IS-GPS-200 §20.3.3.3.3.2: broadcast clock parameters are referenced to L1/L2 IF,
+            // so single-frequency L1 pseudoranges subtract T_GD (while L1/L2 IF cancels T_GD).
+            let tgd_term_s = if config.use_ionosphere_free {
+                0.0
             } else {
-                sat.clock_bias_s
+                sat.tgd_s
             };
+            let sat_clock_s = sat.clock_bias_s
+                + if config.use_relativity {
+                    sat.relativistic_clock_s
+                } else {
+                    0.0
+                }
+                - tgd_term_s;
 
             // Compute local elevation once near Earth's surface (for troposphere & WLS weights).
             let elevation_rad = if receiver_geo.is_some()
@@ -314,13 +329,17 @@ pub fn solve_single_point_positioning_with_config(
                 None
             };
 
+            // During intermediate cold-start iterations from (0,0,0), receiver_geo may
+            // transiently dip below MIN_TROPO_HEIGHT_M before converging to the surface.
             let tropo_delay_m = match (config.use_troposphere, receiver_geo, elevation_rad) {
                 (true, Some(geo), Some(el)) => saastamoinen_delay(geo, el).unwrap_or(0.0),
                 _ => 0.0,
             };
 
             let weight = match (config.use_elevation_weights, elevation_rad) {
-                (true, Some(el)) => elevation_weight(el).unwrap_or(1.0),
+                (true, Some(el)) => elevation_weight(el).map_err(|_| SolverError::InvalidInput {
+                    reason: "elevation weight failed on satellite elevation",
+                })?,
                 _ => 1.0,
             };
 
@@ -375,6 +394,14 @@ pub fn solve_single_point_positioning_with_config(
                 q_wls
             };
 
+            let pdop_sq = q_ecef[0][0] + q_ecef[1][1] + q_ecef[2][2];
+            if !pdop_sq.is_finite()
+                || pdop_sq <= 0.0
+                || pdop_sq > MAX_ACCEPTABLE_PDOP * MAX_ACCEPTABLE_PDOP
+            {
+                return Err(SolverError::SingularGeometry { min_pivot: 0.0 });
+            }
+
             // Compute final post-fit residuals with the exact same physical model at convergence.
             let final_geo = if receiver_pos.norm() > SURFACE_RADIUS_THRESHOLD_M {
                 ecef_to_geodetic(receiver_pos).ok()
@@ -385,21 +412,33 @@ pub fn solve_single_point_positioning_with_config(
             for (sat, &pr) in satellites.iter().zip(pseudoranges_m.iter()) {
                 let sat_pos = if config.use_sagnac {
                     let travel_time_s = sat.pos_ecef.distance(receiver_pos) / SPEED_OF_LIGHT;
-                    apply_sagnac_rotation(sat.pos_ecef, travel_time_s).unwrap_or(sat.pos_ecef)
+                    apply_sagnac_rotation(sat.pos_ecef, travel_time_s).map_err(|_| {
+                        SolverError::InvalidInput {
+                            reason: "Sagnac rotation failed on converged satellite position",
+                        }
+                    })?
                 } else {
                     sat.pos_ecef
                 };
                 let geometric_range = sat_pos.distance(receiver_pos);
-                let sat_clock_s = if config.use_relativity {
-                    sat.clock_bias_s + sat.relativistic_clock_s
+                let tgd_term_s = if config.use_ionosphere_free {
+                    0.0
                 } else {
-                    sat.clock_bias_s
+                    sat.tgd_s
                 };
+                let sat_clock_s = sat.clock_bias_s
+                    + if config.use_relativity {
+                        sat.relativistic_clock_s
+                    } else {
+                        0.0
+                    }
+                    - tgd_term_s;
                 let tropo_delay_m = if config.use_troposphere {
                     match (final_geo, compute_az_el(receiver_pos, sat_pos).ok()) {
-                        (Some(geo), Some(look)) => {
-                            saastamoinen_delay(geo, look.el_rad.max(0.0)).unwrap_or(0.0)
-                        }
+                        (Some(geo), Some(look)) => saastamoinen_delay(geo, look.el_rad.max(0.0))
+                            .map_err(|_| SolverError::InvalidInput {
+                                reason: "troposphere model failed on converged receiver position",
+                            })?,
                         _ => 0.0,
                     }
                 } else {
