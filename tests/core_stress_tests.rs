@@ -8,8 +8,8 @@ use nordic_gnss::constants::{
     WGS84_E2,
 };
 use nordic_gnss::coords::{
-    compute_az_el, ecef_to_enu, ecef_to_geodetic, enu_rotation_matrix, geodetic_to_ecef,
-    CoordError, ReferencePoint,
+    compute_az_el, ecef_to_enu, ecef_to_geodetic, enu_rotation_matrix, enu_to_ecef,
+    geodetic_to_ecef, CoordError, ReferencePoint,
 };
 use nordic_gnss::orbit::{
     compute_satellite_state, satellite_clock_bias, select_ephemeris, solve_kepler, GpsEphemeris,
@@ -19,7 +19,7 @@ use nordic_gnss::rinex::{
     parse_navigation_str, parse_observation_str, parse_rinex_float, RinexError,
 };
 use nordic_gnss::time::{wrap_week_diff, GpsTime, TimeError};
-use nordic_gnss::types::{Geodetic, Vec3};
+use nordic_gnss::types::{Enu, Geodetic, Vec3};
 
 #[test]
 fn stress_constants_and_types() {
@@ -261,12 +261,44 @@ fn stress_orbit_kepler_and_rollover() {
         Err(OrbitError::UnhealthySatellite { prn: 12, health_code: 1 })
     ));
 
-    let mut corrupt = eph;
-    corrupt.sqrt_a = 1e60;
-    assert!(select_ephemeris(&[bad, corrupt, eph], 12, t_rx).is_some());
+    // Integrity safeguard: if the closest ephemeris is unhealthy or corrupt, select_ephemeris
+    // must return None instead of silently falling back to an older healthy ephemeris.
+    let mut newer_unhealthy = eph;
+    newer_unhealthy.toe = toe.add_seconds(5400.0).unwrap(); // 01:30 unhealthy upload
+    newer_unhealthy.toc = newer_unhealthy.toe;
+    newer_unhealthy.satellite_health = 1;
+
+    let t_after_outage = toe.add_seconds(6300.0).unwrap(); // 01:45 (both within 7200 s, 01:30 is closer)
+    assert!(
+        select_ephemeris(&[eph, newer_unhealthy], 12, t_after_outage).is_none(),
+        "must not fall back to older healthy ephemeris when closest ephemeris is unhealthy"
+    );
+
+    // Closest ephemeris is healthy -> selected even if a further one is unhealthy
+    assert!(select_ephemeris(&[eph, newer_unhealthy], 12, t_rx).is_some());
+
+    // Closest ephemeris is corrupt -> rejected without fallback to older healthy one
+    let mut newer_corrupt = eph;
+    newer_corrupt.toe = toe.add_seconds(5400.0).unwrap();
+    newer_corrupt.sqrt_a = 1e60;
+    assert!(select_ephemeris(&[eph, newer_corrupt], 12, t_after_outage).is_none());
+
     assert!(matches!(
         compute_satellite_state(&eph, toe.add_seconds(7205.0).unwrap(), p),
         Err(OrbitError::EphemerisExpired { prn: 12, .. })
+    ));
+
+    // ENU -> ECEF inverse round-trip (used for ANTENNA: DELTA H/E/N ARP shift)
+    let oslo_marker = ReferencePoint::from_ecef(Vec3::new(3_169_982.1455, 579_956.5934, 5_485_936.4657)).unwrap();
+    let antenna_delta = Enu::new(0.0130, 0.0170, 5.4960);
+    let arp_ecef = enu_to_ecef(antenna_delta, &oslo_marker).unwrap();
+    let recovered = ecef_to_enu(arp_ecef, &oslo_marker).unwrap();
+    assert!((recovered.east_m - antenna_delta.east_m).abs() < 1e-9);
+    assert!((recovered.north_m - antenna_delta.north_m).abs() < 1e-9);
+    assert!((recovered.up_m - antenna_delta.up_m).abs() < 1e-9);
+    assert!(matches!(
+        enu_to_ecef(Enu::new(f64::NAN, 0.0, 0.0), &oslo_marker),
+        Err(CoordError::NonFiniteInput { .. })
     ));
 }
 
@@ -286,6 +318,7 @@ fn stress_rinex_obs_and_multi_gnss_nav() {
     let obs_sample = concat!(
         "     3.04           OBSERVATION DATA    M: Mixed            RINEX VERSION / TYPE\n",
         "  3149785.9652   598260.8822  5495348.4927                  APPROX POSITION XYZ \n",
+        "        5.4960        0.0130        0.0170                  ANTENNA: DELTA H/E/N\n",
         "G   14 L1C D1C S1C C2W L2W D2W S2W C2L L2L D2L S2L C5Q L5Q  SYS / # / OBS TYPES \n",
         "       C1C                                                  SYS / # / OBS TYPES \n",
         "R    2 C1C L1C                                              SYS / # / OBS TYPES \n",
@@ -303,6 +336,10 @@ fn stress_rinex_obs_and_multi_gnss_nav() {
     let obs = parse_observation_str(obs_sample).unwrap();
     let approx = obs.approx_position_ecef.unwrap();
     assert!((approx.x - 3_149_785.9652).abs() < 1e-4);
+    let delta = obs.antenna_delta_enu.unwrap();
+    assert!((delta.up_m - 5.4960).abs() < 1e-9);
+    assert!((delta.east_m - 0.0130).abs() < 1e-9);
+    assert!((delta.north_m - 0.0170).abs() < 1e-9);
     assert_eq!(obs.epochs.len(), 1);
     assert_eq!(obs.epochs[0].time, GpsTime::new(2450, 0.0).unwrap());
     // G05 had truncated line (no column 13) -> skipped safely; only G12 remains
@@ -369,4 +406,38 @@ fn stress_rinex_obs_and_multi_gnss_nav() {
         parse_observation_str(rinex2),
         Err(RinexError::UnsupportedVersion { .. })
     ));
+
+    // Non-GPS observation time system (e.g. GLO / BDT) must be rejected explicitly
+    let glo_obs = concat!(
+        "     3.04           OBSERVATION DATA    M: Mixed            RINEX VERSION / TYPE\n",
+        "  2026    12    20    00    00    0.0000000     GLO         TIME OF FIRST OBS   \n",
+        "G    1 C1C                                                  SYS / # / OBS TYPES \n",
+        "                                                            END OF HEADER       \n",
+    );
+    assert!(matches!(
+        parse_observation_str(glo_obs),
+        Err(RinexError::UnsupportedTimeSystem { ref system }) if system == "GLO"
+    ));
+
+    // RINEX 3.05 multi-GNSS BRDC with 5-line GLONASS record followed by GPS record
+    let nav_305 = concat!(
+        "     3.05           N: GNSS NAV DATA    M: Mixed            RINEX VERSION / TYPE\n",
+        "                                                            END OF HEADER       \n",
+        "R01 2026 12 20 00 15 00-1.000000000000D-04 0.000000000000D+00 0.000000000000D+00\n",
+        "     1.000000000000D+04 0.000000000000D+00 0.000000000000D+00 0.000000000000D+00\n",
+        "     2.000000000000D+04 0.000000000000D+00 0.000000000000D+00 0.000000000000D+00\n",
+        "     1.500000000000D+04 0.000000000000D+00 0.000000000000D+00 0.000000000000D+00\n",
+        "     0.000000000000D+00 1.000000000000D+00 0.000000000000D+00 0.000000000000D+00\n",
+        "G12 2026 12 20 00 00 00-1.500000000000D-04 2.000000000000D-12 0.000000000000D+00\n",
+        "     5.200000000000D+01 1.000000000000D+01 4.500000000000D-09 1.000000000000D+00\n",
+        "     1.000000000000D-06 1.000000000000D-02 2.000000000000D-06 5.153795890810D+03\n",
+        "     0.000000000000D+00 1.000000000000D-07 5.000000000000D-01-1.000000000000D-07\n",
+        "     9.600000000000D-01 2.000000000000D+02 3.000000000000D-01-8.000000000000D-09\n",
+        "     1.000000000000D-10 1.000000000000D+00 2.450000000000D+03 0.000000000000D+00\n",
+        "     2.000000000000D+00 0.000000000000D+00-5.000000000000D-09 5.200000000000D+01\n",
+        "     0.000000000000D+00\n",
+    );
+    let ephs_305 = parse_navigation_str(nav_305).unwrap();
+    assert_eq!(ephs_305.len(), 1);
+    assert_eq!(ephs_305[0].prn, 12);
 }

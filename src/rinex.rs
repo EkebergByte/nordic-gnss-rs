@@ -14,13 +14,14 @@ use std::path::Path;
 
 use crate::orbit::GpsEphemeris;
 use crate::time::{GpsTime, TimeError};
-use crate::types::Vec3;
+use crate::types::{Enu, Vec3};
 
 /// Error returned while reading or parsing a RINEX 3.04 file.
 #[derive(Debug)]
 pub enum RinexError {
     Io(std::io::Error),
     UnsupportedVersion { version: f64 },
+    UnsupportedTimeSystem { system: String },
     MissingHeaderField(&'static str),
     ParseError { line_number: usize, message: String },
     Time(TimeError),
@@ -34,6 +35,12 @@ impl fmt::Display for RinexError {
                 write!(
                     f,
                     "[rinex] unsupported RINEX version {version:.2} (expected 3.x)"
+                )
+            }
+            Self::UnsupportedTimeSystem { system } => {
+                write!(
+                    f,
+                    "[rinex] unsupported observation time system '{system}' in TIME OF FIRST OBS (expected GPS)"
                 )
             }
             Self::MissingHeaderField(field) => {
@@ -91,6 +98,9 @@ pub struct ObservationEpoch {
 pub struct ObservationFile {
     /// Approximate marker position from `APPROX POSITION XYZ` [m] in ECEF, if present.
     pub approx_position_ecef: Option<Vec3>,
+    /// Antenna Reference Point (ARP) offset relative to the marker from
+    /// `ANTENNA: DELTA H/E/N` [m] in local ENU (`H` -> Up, `E` -> East, `N` -> North), if present.
+    pub antenna_delta_enu: Option<Enu>,
     /// Chronological list of parsed GPS observation epochs.
     pub epochs: Vec<ObservationEpoch>,
 }
@@ -108,6 +118,7 @@ pub fn parse_observation_str(content: &str) -> Result<ObservationFile, RinexErro
 
     let mut version: Option<f64> = None;
     let mut approx_position_ecef: Option<Vec3> = None;
+    let mut antenna_delta_enu: Option<Enu> = None;
     let mut gps_obs_types: Vec<String> = Vec::new();
     let mut active_obs_system: Option<char> = None;
     let mut found_end_of_header = false;
@@ -143,6 +154,22 @@ pub fn parse_observation_str(content: &str) -> Result<ObservationFile, RinexErro
             let z = parse_rinex_float(slice_columns(line, 28, 42));
             if let (Some(x), Some(y), Some(z)) = (x, y, z) {
                 approx_position_ecef = Some(Vec3::new(x, y, z));
+            }
+            active_obs_system = None;
+        } else if label == "ANTENNA: DELTA H/E/N" {
+            let up_m = parse_rinex_float(slice_columns(line, 0, 14));
+            let east_m = parse_rinex_float(slice_columns(line, 14, 28));
+            let north_m = parse_rinex_float(slice_columns(line, 28, 42));
+            if let (Some(up_m), Some(east_m), Some(north_m)) = (up_m, east_m, north_m) {
+                antenna_delta_enu = Some(Enu::new(east_m, north_m, up_m));
+            }
+            active_obs_system = None;
+        } else if label == "TIME OF FIRST OBS" {
+            let time_sys = slice_columns(line, 48, 51).trim();
+            if !time_sys.is_empty() && time_sys != "GPS" {
+                return Err(RinexError::UnsupportedTimeSystem {
+                    system: time_sys.to_string(),
+                });
             }
             active_obs_system = None;
         } else if label == "SYS / # / OBS TYPES" {
@@ -302,6 +329,7 @@ pub fn parse_observation_str(content: &str) -> Result<ObservationFile, RinexErro
 
     Ok(ObservationFile {
         approx_position_ecef,
+        antenna_delta_enu,
         epochs,
     })
 }
@@ -377,7 +405,15 @@ pub fn parse_navigation_str(content: &str) -> Result<Vec<GpsEphemeris>, RinexErr
 
         let record_lines = match system {
             'G' | 'E' | 'C' | 'J' | 'I' => 8,
-            'R' | 'S' => 4,
+            'S' => 4,
+            'R' => {
+                // RINEX 3.05 adds a 5th line (BROADCAST ORBIT - 4) to GLONASS nav records.
+                // Continuation lines always begin with ' ', while the next record begins with a constellation prefix.
+                let has_fifth_line = lines.get(index + 4).is_some_and(|next_line| {
+                    !next_line.trim().is_empty() && next_line.starts_with(' ')
+                });
+                if has_fifth_line { 5 } else { 4 }
+            }
             other => {
                 return Err(RinexError::ParseError {
                     line_number,
