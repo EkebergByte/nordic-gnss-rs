@@ -104,6 +104,8 @@ pub struct GpsEphemeris {
     pub af1: f64,
     /// Clock drift rate `a_f2` [s/s^2].
     pub af2: f64,
+    /// Group delay differential `T_GD` [s] (IS-GPS-200 §20.3.3.3.3.2).
+    pub tgd: f64,
 
     // Keplerian orbital parameters
     /// Ephemeris reference time `t_oe` (GPST).
@@ -168,6 +170,7 @@ impl GpsEphemeris {
             self.af0,
             self.af1,
             self.af2,
+            self.tgd,
             self.sqrt_a,
             self.e,
             self.m0,
@@ -306,8 +309,11 @@ pub fn compute_satellite_state(
     let clock_bias_s = satellite_clock_bias(ephemeris, t_tx)?;
 
     // 2. Time elapsed since ephemeris reference epoch t_oe.
+    // Allow a 1.0 s propagation margin beyond MAX_EPHEMERIS_AGE_S because t_tx is ~0.07 s
+    // earlier than t_rx (which select_ephemeris checks against MAX_EPHEMERIS_AGE_S).
+    const PROPAGATION_TIME_MARGIN_S: f64 = 1.0;
     let tk = t_tx.diff_seconds(ephemeris.toe);
-    if tk.abs() > MAX_EPHEMERIS_AGE_S {
+    if tk.abs() > MAX_EPHEMERIS_AGE_S + PROPAGATION_TIME_MARGIN_S {
         return Err(OrbitError::EphemerisExpired {
             prn: ephemeris.prn,
             age_s: tk,
@@ -376,6 +382,7 @@ pub fn compute_satellite_state(
         pos_ecef,
         clock_bias_s,
         relativistic_clock_s,
+        tgd_s: ephemeris.tgd,
     })
 }
 

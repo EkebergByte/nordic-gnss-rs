@@ -501,6 +501,7 @@ pub fn parse_navigation_str(content: &str) -> Result<Vec<GpsEphemeris>, RinexErr
             });
         }
         let satellite_health = health_f.round() as u32;
+        let tgd = parse_required_float(orb6, 42, 61, line_number + 6, "TGD")?;
 
         ephemerides.push(GpsEphemeris {
             prn,
@@ -509,6 +510,7 @@ pub fn parse_navigation_str(content: &str) -> Result<Vec<GpsEphemeris>, RinexErr
             af0,
             af1,
             af2,
+            tgd,
             toe,
             sqrt_a,
             e,

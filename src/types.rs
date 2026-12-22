@@ -212,6 +212,9 @@ pub struct SatelliteState {
     pub clock_bias_s: f64,
     /// Einstein relativistic eccentricity clock correction Δt_rel [s] (Phase 2).
     pub relativistic_clock_s: f64,
+    /// Broadcast group delay differential T_GD [s] (IS-GPS-200 §20.3.3.3.3.2;
+    /// subtracted from satellite clock in single-frequency L1 mode, cancels in L1/L2 IF).
+    pub tgd_s: f64,
 }
 
 /// Dimensionless Dilution of Precision (DOP) metrics derived from `(H^T H)^(-1)`.
