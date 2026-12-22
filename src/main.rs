@@ -266,11 +266,30 @@ fn evaluate_config(
 ) -> Result<(Vec<EpochRecord>, usize), Box<dyn std::error::Error>> {
     let mut records = Vec::with_capacity(obs_file.epochs.len());
     let mut failed_epochs = 0usize;
+    let mut last_solved_ecef: Option<Vec3> = None;
     const MAX_LOGGED_ERRORS: usize = 5;
 
     for (idx, epoch) in obs_file.epochs.iter().enumerate() {
-        let solution = match solve_epoch(epoch, ephemerides, config) {
-            Ok(sol) => sol,
+        // Epoch 1 starts cold from (0, 0, 0) without peeking at Ground Truth.
+        // Subsequent epochs warm-start from the previous solved position so the elevation
+        // mask filters low-elevation outliers before the first iteration (with cold-start fallback).
+        let epoch_result = match last_solved_ecef {
+            Some(prev_pos) if config.initial_position_ecef.norm() < 1.0 => {
+                let warm_config = SolverConfig {
+                    initial_position_ecef: prev_pos,
+                    ..*config
+                };
+                solve_epoch(epoch, ephemerides, &warm_config)
+                    .or_else(|_| solve_epoch(epoch, ephemerides, config))
+            }
+            _ => solve_epoch(epoch, ephemerides, config),
+        };
+
+        let solution = match epoch_result {
+            Ok(sol) => {
+                last_solved_ecef = Some(sol.pos_ecef);
+                sol
+            }
             Err(err) => {
                 failed_epochs += 1;
                 if log_errors && failed_epochs <= MAX_LOGGED_ERRORS {
