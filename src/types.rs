@@ -208,8 +208,10 @@ pub struct SatelliteState {
     pub prn: u8,
     /// Satellite position in ECEF at transmission time [m].
     pub pos_ecef: Vec3,
-    /// Satellite clock bias correction δt^s [s].
+    /// Polynomial satellite clock bias correction δt^s [s].
     pub clock_bias_s: f64,
+    /// Einstein relativistic eccentricity clock correction Δt_rel [s] (Phase 2).
+    pub relativistic_clock_s: f64,
 }
 
 /// Dimensionless Dilution of Precision (DOP) metrics derived from `(H^T H)^(-1)`.
