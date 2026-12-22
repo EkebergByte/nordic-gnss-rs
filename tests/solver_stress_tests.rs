@@ -37,6 +37,7 @@ fn satellite_at_az_el(
         prn,
         pos_ecef: rx_ecef + los_unit.scale(range_m),
         clock_bias_s,
+        relativistic_clock_s: 0.0,
     }
 }
 
@@ -330,12 +331,14 @@ fn stress_solve_epoch_elevation_mask_filters_low_multipath_satellites() {
             observations.push(SatelliteObservation {
                 prn: eph.prn,
                 pseudorange_c1c_m: pr,
+                pseudorange_l2_m: None,
             });
         } else if look.el_deg() > 0.0 {
             low_count += 1;
             observations.push(SatelliteObservation {
                 prn: eph.prn,
                 pseudorange_c1c_m: pr + 500.0, // corrupted low-elevation multipath!
+                pseudorange_l2_m: None,
             });
         }
     }
@@ -353,6 +356,7 @@ fn stress_solve_epoch_elevation_mask_filters_low_multipath_satellites() {
     let config = SolverConfig {
         initial_position_ecef: Vec3::zero(),
         elevation_mask_deg: 10.0,
+        ..SolverConfig::phase1_bare()
     };
     let sol = solve_epoch(&epoch, &ephemerides, &config).unwrap();
 
