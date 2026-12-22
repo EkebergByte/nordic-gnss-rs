@@ -1,8 +1,10 @@
-//! CLI entry point for `nordic-gnss` (Phase 1: Bare GPS L1 Single Point Positioning).
+//! CLI entry point for `nordic-gnss` (Phase 1 bare SPP & Phase 2 full physics WLS).
 //!
-//! Usage:
-//!   nordic-gnss --station <CODE> [--dir <path>] [--out <csv>] [--mask <deg>] [--ref-xyz <X,Y,Z>]
-//!   nordic-gnss <obs.rnx> <nav.rnx> [--out <csv>] [--mask <deg>] [--ref-xyz <X,Y,Z>]
+//! Quick Start:
+//!   cargo run --release                    # Oslo (OSLS), Phase 2 full physics (default)
+//!   cargo run --release -- OSLS --v1       # Phase 1 bare GPS L1 SPP
+//!   cargo run --release -- OSLS --v2       # Phase 2 full physics WLS (L1/L2)
+//!   cargo run --release -- OSLS --ablation # Full 6-step Phase 1 -> Phase 2 ablation table
 
 use std::env;
 use std::fs;
@@ -12,15 +14,23 @@ use std::process::{self, Command};
 use nordic_gnss::constants::DEFAULT_ELEVATION_MASK_DEG;
 use nordic_gnss::coords::{ecef_to_enu, ecef_to_geodetic, ReferencePoint};
 use nordic_gnss::metrics::{
-    compute_dop, compute_validation_report, write_epochs_csv, EpochRecord,
+    compute_dop, compute_validation_report, write_epochs_csv, EpochRecord, ValidationReport,
 };
+use nordic_gnss::orbit::GpsEphemeris;
 use nordic_gnss::report::write_html_report;
-use nordic_gnss::rinex::{parse_navigation_file, parse_observation_file};
+use nordic_gnss::rinex::{parse_navigation_file, parse_observation_file, ObservationFile};
 use nordic_gnss::solver::{solve_epoch, SolverConfig};
 use nordic_gnss::types::Vec3;
 
 const RAW_DATA_DIR: &str = "data/raw";
 const SAMPLE_DATA_DIR: &str = "data/samples";
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum RunMode {
+    Phase1,
+    Phase2,
+    Ablation,
+}
 
 struct CliArgs {
     station_label: String,
@@ -30,25 +40,33 @@ struct CliArgs {
     elevation_mask_deg: f64,
     ref_ecef_override: Option<Vec3>,
     open_report: bool,
+    mode: RunMode,
 }
 
 fn print_usage() {
     eprintln!(
-        "nordic-gnss — Deterministic GPS L1 Single Point Positioning (SPP) engine\n\n\
-         Quick Start (zero arguments needed — runs Oslo by default):\n  \
-         cargo run --release              # Oslo, Norway (OSLS)\n  \
-         cargo run --release -- ALIC      # Alice Springs, Australia\n  \
-         cargo run --release -- CAS1      # Casey Station, Antarctica\n\n\
+        "nordic-gnss v{ver} — Deterministic GPS/GNSS Positioning Engine (Pure Rust)\n\n\
+         Quick Start (zero arguments needed — runs Oslo Phase 2 by default):\n  \
+         cargo run --release                    # Oslo (OSLS), Phase 2 full physics WLS\n  \
+         cargo run --release -- OSLS --v1       # Phase 1: bare GPS L1 SPP\n  \
+         cargo run --release -- OSLS --v2       # Phase 2: Sagnac + Einstein + Tropo + Iono-Free L1/L2 + WLS\n  \
+         cargo run --release -- OSLS --ablation # Run all 6 Phase 1 -> Phase 2 steps and print ablation table\n  \
+         cargo run --release -- ALIC --v2       # Alice Springs, Australia\n  \
+         cargo run --release -- CAS1 --ablation # Casey Station, Antarctica\n\n\
          Usage:\n  \
-         nordic-gnss [CODE] [--dir <path>] [--out <csv>] [--mask <deg>] [--ref-xyz <X,Y,Z>] [--no-open]\n  \
-         nordic-gnss <obs.rnx> <nav.rnx> [--out <csv>] [--mask <deg>] [--ref-xyz <X,Y,Z>] [--no-open]\n\n\
+         nordic-gnss [CODE] [--v1 | --v2 | --ablation] [--dir <path>] [--out <csv>] [--mask <deg>] [--ref-xyz <X,Y,Z>] [--no-open]\n  \
+         nordic-gnss <obs.rnx> <nav.rnx> [--v1 | --v2 | --ablation] [--out <csv>] [--mask <deg>] [--ref-xyz <X,Y,Z>] [--no-open]\n\n\
          Options:\n  \
+         --v1               Run Phase 1 (bare GPS L1 SPP baseline)\n  \
+         --v2               Run Phase 2 (full physics WLS, default)\n  \
+         --ablation         Run 6-step ablation study (Phase 1 -> Phase 2) and print comparison table\n  \
          --station <CODE>   Explicit station code (same as passing CODE directly)\n  \
          --dir <path>       Custom directory to search for station files\n  \
          --out <path>       Export per-epoch positions, ENU errors, and DOP to CSV\n  \
          --mask <deg>       Minimum satellite elevation angle above horizon [deg] (default: {DEFAULT_ELEVATION_MASK_DEG})\n  \
          --ref-xyz <X,Y,Z>  Known reference ECEF coordinates [m] (default: APPROX POSITION XYZ from RINEX header)\n  \
-         --no-open          Generate HTML 3D report without automatically opening the browser"
+         --no-open          Generate HTML 3D report without automatically opening the browser",
+        ver = env!("CARGO_PKG_VERSION")
     );
 }
 
@@ -132,13 +150,15 @@ fn parse_args() -> Result<CliArgs, String> {
     let mut elevation_mask_deg = DEFAULT_ELEVATION_MASK_DEG;
     let mut ref_ecef_override: Option<Vec3> = None;
     let mut open_report = true;
+    let mut mode = RunMode::Phase2;
 
     let mut i = 0;
     while i < args.len() {
         match args[i].as_str() {
-            "--no-open" => {
-                open_report = false;
-            }
+            "-v1" | "--v1" => mode = RunMode::Phase1,
+            "-v2" | "--v2" => mode = RunMode::Phase2,
+            "--ablation" => mode = RunMode::Ablation,
+            "--no-open" => open_report = false,
             "--station" => {
                 i += 1;
                 let val = args
@@ -184,7 +204,7 @@ fn parse_args() -> Result<CliArgs, String> {
                     .map_err(|_| format!("invalid Z in --ref-xyz: '{}'", parts[2]))?;
                 ref_ecef_override = Some(Vec3::new(x, y, z));
             }
-            other if other.starts_with("--") => {
+            other if other.starts_with('-') => {
                 return Err(format!("unknown argument: '{other}'"));
             }
             other => {
@@ -208,7 +228,6 @@ fn parse_args() -> Result<CliArgs, String> {
         let (obs, nav) = if let Some(dir) = custom_dir {
             discover_station_files(&dir, &code)?
         } else {
-            // Check local full-day data/raw first, then fall back to bundled data/samples.
             discover_station_files(Path::new(RAW_DATA_DIR), &code)
                 .or_else(|_| discover_station_files(Path::new(SAMPLE_DATA_DIR), &code))?
         };
@@ -233,12 +252,191 @@ fn parse_args() -> Result<CliArgs, String> {
         elevation_mask_deg,
         ref_ecef_override,
         open_report,
+        mode,
     })
 }
 
+/// Solves all epochs for a single [`SolverConfig`] and returns solved records + skipped count.
+fn evaluate_config(
+    obs_file: &ObservationFile,
+    ephemerides: &[GpsEphemeris],
+    reference: Option<&ReferencePoint>,
+    config: &SolverConfig,
+    log_errors: bool,
+) -> Result<(Vec<EpochRecord>, usize), Box<dyn std::error::Error>> {
+    let mut records = Vec::with_capacity(obs_file.epochs.len());
+    let mut failed_epochs = 0usize;
+    const MAX_LOGGED_ERRORS: usize = 5;
+
+    for (idx, epoch) in obs_file.epochs.iter().enumerate() {
+        let solution = match solve_epoch(epoch, ephemerides, config) {
+            Ok(sol) => sol,
+            Err(err) => {
+                failed_epochs += 1;
+                if log_errors && failed_epochs <= MAX_LOGGED_ERRORS {
+                    eprintln!(
+                        "[main] epoch #{idx} (week {}, tow {:.1}s) skipped: {err}",
+                        epoch.time.week,
+                        epoch.time.tow()
+                    );
+                }
+                continue;
+            }
+        };
+
+        let geodetic = ecef_to_geodetic(solution.pos_ecef)?;
+        let dop = compute_dop(solution.q_ecef, geodetic)?;
+        let enu_error = match reference {
+            Some(rp) => Some(ecef_to_enu(solution.pos_ecef, rp)?),
+            None => None,
+        };
+
+        records.push(EpochRecord {
+            time: epoch.time,
+            solution,
+            geodetic,
+            enu_error,
+            dop,
+        });
+    }
+
+    if log_errors && failed_epochs > MAX_LOGGED_ERRORS {
+        eprintln!(
+            "[main] ... and {} additional epoch failures suppressed",
+            failed_epochs - MAX_LOGGED_ERRORS
+        );
+    }
+
+    Ok((records, failed_epochs))
+}
+
+fn run_ablation(
+    station_label: &str,
+    obs_file: &ObservationFile,
+    ephemerides: &[GpsEphemeris],
+    reference: &ReferencePoint,
+    elevation_mask_deg: f64,
+) -> Result<(), Box<dyn std::error::Error>> {
+    let base = SolverConfig {
+        elevation_mask_deg,
+        ..SolverConfig::phase1_bare()
+    };
+
+    let stages: [(&str, SolverConfig); 6] = [
+        ("1. Baseline (Phase 1 Bare L1)", base),
+        (
+            "2. + Sagnac Earth Rotation",
+            SolverConfig {
+                use_sagnac: true,
+                ..base
+            },
+        ),
+        (
+            "3. + Einstein Relativity",
+            SolverConfig {
+                use_sagnac: true,
+                use_relativity: true,
+                ..base
+            },
+        ),
+        (
+            "4. + Saastamoinen Troposphere",
+            SolverConfig {
+                use_sagnac: true,
+                use_relativity: true,
+                use_troposphere: true,
+                ..base
+            },
+        ),
+        (
+            "5. + Ionosphere-Free (L1/L2)",
+            SolverConfig {
+                use_sagnac: true,
+                use_relativity: true,
+                use_troposphere: true,
+                use_ionosphere_free: true,
+                ..base
+            },
+        ),
+        (
+            "6. + Elevation WLS (Phase 2)",
+            SolverConfig {
+                elevation_mask_deg,
+                ..SolverConfig::phase2_full()
+            },
+        ),
+    ];
+
+    println!(
+        "\n=== Phase 2 Ablation Study — Station {} ({} epochs, mask {:.1}°) ===",
+        station_label,
+        obs_file.epochs.len(),
+        elevation_mask_deg
+    );
+    println!(
+        "{:<32} | {:>9} | {:>7} | {:>7} | {:>7} | {:>7} | {:>7} | {:>8}",
+        "Configuration", "Solved", "East", "North", "Up", "3D RMSE", "P95 3D", "vs Base"
+    );
+    println!("{}", "-".repeat(104));
+
+    let mut baseline_3d: Option<f64> = None;
+
+    for (name, cfg) in &stages {
+        let (records, _) = evaluate_config(obs_file, ephemerides, Some(reference), cfg, false)?;
+        if records.is_empty() {
+            println!("{:<32} | {:>9} |  (no solved epochs)", name, "0");
+            continue;
+        }
+        let rep: ValidationReport = compute_validation_report(&records, obs_file.epochs.len())?;
+        let delta_str = match baseline_3d {
+            None => {
+                baseline_3d = Some(rep.rmse_3d_m);
+                "baseline".to_string()
+            }
+            Some(b) if b > 0.0 => {
+                let pct = ((rep.rmse_3d_m - b) / b) * 100.0;
+                format!("{pct:+.1}%")
+            }
+            Some(_) => "n/a".to_string(),
+        };
+
+        println!(
+            "{:<32} | {:>4}/{:<4} | {:>6.2}m | {:>6.2}m | {:>6.2}m | {:>6.2}m | {:>6.2}m | {:>8}",
+            name,
+            rep.epochs_solved,
+            rep.epochs_total,
+            rep.rmse_east_m,
+            rep.rmse_north_m,
+            rep.rmse_up_m,
+            rep.rmse_3d_m,
+            rep.p95_3d_m,
+            delta_str
+        );
+    }
+
+    println!("{}", "=".repeat(104));
+    Ok(())
+}
+
 fn run(cli: CliArgs) -> Result<(), Box<dyn std::error::Error>> {
+    let ver = env!("CARGO_PKG_VERSION");
+    let (banner_title, phase_tag) = match cli.mode {
+        RunMode::Phase1 => (
+            format!("nordic-gnss v{ver} — Phase 1: Bare GPS L1 Single Point Positioning (SPP)"),
+            "PHASE 01 · BARE GPS L1 SPP",
+        ),
+        RunMode::Phase2 => (
+            format!("nordic-gnss v{ver} — Phase 2: Full Physics WLS (Sagnac + Einstein + Tropo + L1/L2)"),
+            "PHASE 02 · FULL PHYSICS WLS (L1/L2)",
+        ),
+        RunMode::Ablation => (
+            format!("nordic-gnss v{ver} — Phase 2 Ablation Study (Phase 1 -> Phase 2)"),
+            "PHASE 02 · ABLATION STUDY",
+        ),
+    };
+
     println!("==========================================================================");
-    println!("  nordic-gnss v0.1.0 — Phase 1: Bare GPS L1 Single Point Positioning (SPP)");
+    println!("  {banner_title}");
     println!("==========================================================================");
     println!("  Observations (RINEX .obs) : {}", cli.obs_path.display());
     println!("  Orbits / NAV (RINEX .nav) : {}", cli.nav_path.display());
@@ -276,54 +474,37 @@ fn run(cli: CliArgs) -> Result<(), Box<dyn std::error::Error>> {
         }
     };
 
-    // Cold start from Earth center (0, 0, 0) so the solver proves true global convergence.
-    let solver_config = SolverConfig {
-        initial_position_ecef: Vec3::zero(),
-        elevation_mask_deg: cli.elevation_mask_deg,
-    };
-
-    let mut records = Vec::with_capacity(obs_file.epochs.len());
-    let mut failed_epochs = 0usize;
-    const MAX_LOGGED_ERRORS: usize = 5;
-
-    for (idx, epoch) in obs_file.epochs.iter().enumerate() {
-        let solution = match solve_epoch(epoch, &ephemerides, &solver_config) {
-            Ok(sol) => sol,
-            Err(err) => {
-                failed_epochs += 1;
-                if failed_epochs <= MAX_LOGGED_ERRORS {
-                    eprintln!(
-                        "[main] epoch #{idx} (week {}, tow {:.1}s) skipped: {err}",
-                        epoch.time.week,
-                        epoch.time.tow()
-                    );
-                }
-                continue;
-            }
+    if cli.mode == RunMode::Ablation {
+        let Some(rp) = reference.as_ref() else {
+            return Err("ablation study requires a reference position (--ref-xyz or APPROX POSITION XYZ)".into());
         };
-
-        let geodetic = ecef_to_geodetic(solution.pos_ecef)?;
-        let dop = compute_dop(solution.q_ecef, geodetic)?;
-        let enu_error = match &reference {
-            Some(rp) => Some(ecef_to_enu(solution.pos_ecef, rp)?),
-            None => None,
-        };
-
-        records.push(EpochRecord {
-            time: epoch.time,
-            solution,
-            geodetic,
-            enu_error,
-            dop,
-        });
-    }
-
-    if failed_epochs > MAX_LOGGED_ERRORS {
-        eprintln!(
-            "[main] ... and {} additional epoch failures suppressed",
-            failed_epochs - MAX_LOGGED_ERRORS
+        return run_ablation(
+            &cli.station_label,
+            &obs_file,
+            &ephemerides,
+            rp,
+            cli.elevation_mask_deg,
         );
     }
+
+    let solver_config = match cli.mode {
+        RunMode::Phase1 => SolverConfig {
+            elevation_mask_deg: cli.elevation_mask_deg,
+            ..SolverConfig::phase1_bare()
+        },
+        RunMode::Phase2 | RunMode::Ablation => SolverConfig {
+            elevation_mask_deg: cli.elevation_mask_deg,
+            ..SolverConfig::phase2_full()
+        },
+    };
+
+    let (records, failed_epochs) = evaluate_config(
+        &obs_file,
+        &ephemerides,
+        reference.as_ref(),
+        &solver_config,
+        true,
+    )?;
 
     println!("\n[Solver Summary — Cold Start from Earth Center (0, 0, 0)]");
     println!(
@@ -388,11 +569,15 @@ fn run(cli: CliArgs) -> Result<(), Box<dyn std::error::Error>> {
         write_html_report(
             &html_path,
             &cli.station_label,
+            phase_tag,
             &records,
             reference.as_ref(),
             validation_report.as_ref(),
         )?;
-        println!("\n[Map Dashboard] Saved interactive report to {}", html_path.display());
+        println!(
+            "\n[Map Dashboard] Saved interactive report to {}",
+            html_path.display()
+        );
 
         if cli.open_report {
             open_in_browser(&html_path);
@@ -406,7 +591,6 @@ fn run(cli: CliArgs) -> Result<(), Box<dyn std::error::Error>> {
 fn open_in_browser(path: &Path) {
     let target = fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
     let target_str = target.to_string_lossy();
-    // Strip Windows extended-length prefix `\\?\` so browsers open the local file cleanly.
     let clean_path = target_str.strip_prefix(r"\\?\").unwrap_or(&target_str);
 
     #[cfg(target_os = "windows")]
