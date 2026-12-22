@@ -11,6 +11,7 @@ use crate::constants::{
     KEPLER_MAX_ITER, KEPLER_TOLERANCE_RAD, MAX_EPHEMERIS_AGE_S, MU_GPS, OMEGA_EARTH,
     SPEED_OF_LIGHT,
 };
+use crate::corrections::{relativistic_clock_correction, CorrectionError};
 use crate::time::{GpsTime, TimeError};
 use crate::types::{SatelliteState, Vec3};
 
@@ -22,6 +23,7 @@ pub enum OrbitError {
     EphemerisExpired { prn: u8, age_s: f64 },
     InvalidPseudorange { prn: u8, pseudorange_m: f64 },
     KeplerDidNotConverge { m_k: f64, eccentricity: f64, last_delta_rad: f64 },
+    Correction(CorrectionError),
     Time(TimeError),
 }
 
@@ -63,12 +65,19 @@ impl fmt::Display for OrbitError {
                     "[orbit::solve_kepler] Newton-Raphson did not converge for M_k={m_k}, e={eccentricity} (last ΔE={last_delta_rad:.3e} rad)"
                 )
             }
+            Self::Correction(err) => write!(f, "[orbit] {err}"),
             Self::Time(err) => write!(f, "[orbit] {err}"),
         }
     }
 }
 
 impl Error for OrbitError {}
+
+impl From<CorrectionError> for OrbitError {
+    fn from(err: CorrectionError) -> Self {
+        Self::Correction(err)
+    }
+}
 
 impl From<TimeError> for OrbitError {
     fn from(err: TimeError) -> Self {
@@ -315,6 +324,10 @@ pub fn compute_satellite_state(
     let e_k = solve_kepler(m_k, ephemeris.e)?;
     let (sin_ek, cos_ek) = e_k.sin_cos();
 
+    // Einstein relativistic eccentricity clock term Δt_rel (kept separate for Phase 1/2 ablation).
+    let relativistic_clock_s =
+        relativistic_clock_correction(ephemeris.e, ephemeris.sqrt_a, e_k)?;
+
     // 5. True anomaly ν_k (atan2 preserves quadrant unambiguously).
     let true_anomaly = ((1.0 - ephemeris.e * ephemeris.e).sqrt() * sin_ek)
         .atan2(cos_ek - ephemeris.e);
@@ -362,6 +375,7 @@ pub fn compute_satellite_state(
         prn: ephemeris.prn,
         pos_ecef,
         clock_bias_s,
+        relativistic_clock_s,
     })
 }
 
