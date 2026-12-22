@@ -128,8 +128,8 @@ pub fn write_html_report(
       --surface: #101010;
       --line: #232323;
       --line-strong: #343434;
-      --ink: #f1f1ef;
-      --dim: #7c7c78;
+      --ink: #ffffff;
+      --dim: #e4e4e2;
       --east: #ff6b2b;
       --north: #5eead4;
       --up: #93c5fd;
@@ -435,7 +435,7 @@ pub fn write_html_report(
     </div>
 
     <div class="sheet-foot">
-      <span>ENGINE: NORDIC-GNSS v{version} (PURE RUST, ZERO EXTERNAL GNSS LIBS)</span>
+      <span>ENGINE: NORDIC-GNSS v{version}</span>
       <span>ECEF: ({st_x:.2}, {st_y:.2}, {st_z:.2}) M</span>
     </div>
   </div>
@@ -668,7 +668,7 @@ fn build_enu_svg(records: &[EpochRecord]) -> String {
         .collect();
 
     if valid.len() < 2 {
-        return "<p style=\"color:#7c7c78;font-size:11px\">Not enough validated epochs to plot ENU series.</p>"
+        return "<p style=\"color:#e4e4e2;font-size:11px\">Not enough validated epochs to plot ENU series.</p>"
             .to_string();
     }
 
@@ -724,11 +724,11 @@ fn build_enu_svg(records: &[EpochRecord]) -> String {
   <rect x="{ml}" y="{mt}" width="{pw}" height="{ph}" fill="#0a0a0a" stroke="#232323" />
   <line x1="{ml}" y1="{mid_y:.1}" x2="{x_end}" y2="{mid_y:.1}" stroke="#1a1a1a" stroke-width="1" />
   <line x1="{ml}" y1="{zero_y:.1}" x2="{x_end}" y2="{zero_y:.1}" stroke="#444444" stroke-dasharray="3 3" stroke-width="1" />
-  <text x="38" y="{y_top_txt}" fill="#7c7c78" font-size="10" font-family="monospace" text-anchor="end">{y_max:.0}m</text>
-  <text x="38" y="{mid_y:.1}" fill="#7c7c78" font-size="10" font-family="monospace" text-anchor="end">{mid_val:.0}m</text>
-  <text x="38" y="{y_bot_txt}" fill="#7c7c78" font-size="10" font-family="monospace" text-anchor="end">{y_min:.0}m</text>
-  <text x="{ml}" y="{x_lbl_y}" fill="#7c7c78" font-size="10" font-family="monospace">EP 0001</text>
-  <text x="{x_end}" y="{x_lbl_y}" fill="#7c7c78" font-size="10" font-family="monospace" text-anchor="end">EP {total_ep:04}</text>
+  <text x="38" y="{y_top_txt}" fill="#e4e4e2" font-size="10" font-family="monospace" text-anchor="end">{y_max:.0}m</text>
+  <text x="38" y="{mid_y:.1}" fill="#e4e4e2" font-size="10" font-family="monospace" text-anchor="end">{mid_val:.0}m</text>
+  <text x="38" y="{y_bot_txt}" fill="#e4e4e2" font-size="10" font-family="monospace" text-anchor="end">{y_min:.0}m</text>
+  <text x="{ml}" y="{x_lbl_y}" fill="#e4e4e2" font-size="10" font-family="monospace">EP 0001</text>
+  <text x="{x_end}" y="{x_lbl_y}" fill="#e4e4e2" font-size="10" font-family="monospace" text-anchor="end">EP {total_ep:04}</text>
   <polyline fill="none" stroke="#93c5fd" stroke-width="1.3" stroke-opacity="0.85" points="{pts_u}" />
   <polyline fill="none" stroke="#ff6b2b" stroke-width="1.5" stroke-opacity="0.95" points="{pts_e}" />
   <polyline fill="none" stroke="#5eead4" stroke-width="1.3" stroke-opacity="0.88" points="{pts_n}" />
