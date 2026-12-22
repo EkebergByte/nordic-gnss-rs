@@ -1,7 +1,7 @@
 [package]
 name = "nordic-gnss"
 version = "0.2.0"
-edition = "2021"
+edition = "2024"
 description = "Deterministic GNSS positioning engine from scratch in Rust (RINEX 3.04, ECEF/WGS84/ENU, SPP/EKF/RAIM)"
 license = "MIT"
 keywords = ["gnss", "gps", "rinex", "geodesy", "navigation"]
