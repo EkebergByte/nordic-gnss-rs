@@ -17,6 +17,7 @@ use crate::metrics::{EpochRecord, ValidationReport};
 pub fn write_html_report(
     path: &Path,
     station_label: &str,
+    phase_label: &str,
     records: &[EpochRecord],
     reference: Option<&ReferencePoint>,
     report: Option<&ValidationReport>,
@@ -112,6 +113,7 @@ pub fn write_html_report(
 
     let epochs_total = report.map(|r| r.epochs_total).unwrap_or(records.len());
     let escaped_label = html_escape(station_label);
+    let escaped_phase = html_escape(phase_label);
 
     let html = format!(
         r##"<!DOCTYPE html>
@@ -376,7 +378,7 @@ pub fn write_html_report(
         <span class="brand">NORDIC-GNSS</span>
         <span class="station-id">STATION // {escaped_label}</span>
       </div>
-      <div class="meta">PHASE 01 &middot; BARE GPS L1 SPP &middot; COLD START (0,0,0) &middot; {solved}/{epochs_total} EPOCHS</div>
+      <div class="meta">{escaped_phase} &middot; COLD START (0,0,0) &middot; {solved}/{epochs_total} EPOCHS</div>
     </div>
 
     <div class="sec-bar">
@@ -433,7 +435,7 @@ pub fn write_html_report(
     </div>
 
     <div class="sheet-foot">
-      <span>ENGINE: NORDIC-GNSS v0.1.0 (PURE RUST, ZERO EXTERNAL GNSS LIBS)</span>
+      <span>ENGINE: NORDIC-GNSS v{version} (PURE RUST, ZERO EXTERNAL GNSS LIBS)</span>
       <span>ECEF: ({st_x:.2}, {st_y:.2}, {st_z:.2}) M</span>
     </div>
   </div>
@@ -634,6 +636,8 @@ pub fn write_html_report(
 </html>
 "##,
         escaped_label = escaped_label,
+        escaped_phase = escaped_phase,
+        version = env!("CARGO_PKG_VERSION"),
         solved = records.len(),
         epochs_total = epochs_total,
         metrics_grid_html = metrics_grid_html,
