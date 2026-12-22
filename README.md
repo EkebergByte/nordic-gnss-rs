@@ -175,6 +175,8 @@ Q_{\mathrm{ENU}} = R_{\mathrm{ENU}}\, Q_{xyz}\, R_{\mathrm{ENU}}^T
 
 Phase 2 adds five physical and statistical models on top of the Phase 1 solver, eliminating systematic errors from Earth rotation, relativity, and the atmosphere.
 
+Constellation scope: the engine currently focuses exclusively on GPS signals. When reading mixed multi-GNSS RINEX files, Russian (GLONASS) and Chinese (BeiDou) satellite records are intentionally skipped rather than used in the position solution. Support for European Galileo is planned for a later phase to form a trusted GPS + Galileo configuration suited for European and US applications.
+
 ### 1. Sagnac Effect (Earth Rotation During Signal Flight)
 During the $\tau = \rho / c \approx 70\ \mathrm{ms}$ signal flight time, the ECEF frame rotates eastward around the $Z$-axis by $\theta = \dot{\Omega}_e\,\tau$. Satellite coordinates are rotated from transmission-time ECEF to reception-time ECEF via an orthogonal rotation $R_z(\theta) \in SO(3)$:
 
