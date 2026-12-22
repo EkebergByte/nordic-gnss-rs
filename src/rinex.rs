@@ -64,13 +64,15 @@ impl From<TimeError> for RinexError {
     }
 }
 
-/// Single GPS satellite L1 code pseudorange observation within an epoch.
+/// Single GPS satellite code pseudorange observation within an epoch (L1 + optional L2).
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct SatelliteObservation {
     /// GPS satellite PRN number (`1..=32`).
     pub prn: u8,
     /// Raw GPS L1 C/A code pseudorange (`C1C`) [m].
     pub pseudorange_c1c_m: f64,
+    /// Optional raw GPS L2 code pseudorange (`C2W`, fallback `C2L`/`C2X`/`C2S`/`C2P`) [m].
+    pub pseudorange_l2_m: Option<f64>,
 }
 
 /// Single observation epoch from a RINEX 3.04 observation file.
@@ -174,6 +176,13 @@ pub fn parse_observation_str(content: &str) -> Result<ObservationFile, RinexErro
         .position(|code| code == "C1C")
         .ok_or(RinexError::MissingHeaderField("GPS C1C in SYS / # / OBS TYPES"))?;
 
+    // Collect available GPS L2 code columns in priority order (C2W preferred for all-SV coverage).
+    const L2_PRIORITY: [&str; 5] = ["C2W", "C2L", "C2X", "C2S", "C2P"];
+    let l2_columns: Vec<usize> = L2_PRIORITY
+        .iter()
+        .filter_map(|&target| gps_obs_types.iter().position(|code| code == target))
+        .collect();
+
     // 2. Parse epochs
     let mut epochs = Vec::new();
 
@@ -259,9 +268,25 @@ pub fn parse_observation_str(content: &str) -> Result<ObservationFile, RinexErro
                 parse_rinex_float(slice_columns(sat_line, field_start, field_end))
             {
                 if pseudorange_m.is_finite() && pseudorange_m > 0.0 {
+                    // Pick first valid L2 code observation according to L2_PRIORITY.
+                    let mut pseudorange_l2_m = None;
+                    for &l2_col in &l2_columns {
+                        let l2_start = 3 + l2_col * 16;
+                        let l2_end = l2_start + 14;
+                        if let Some(val) =
+                            parse_rinex_float(slice_columns(sat_line, l2_start, l2_end))
+                        {
+                            if val.is_finite() && val > 0.0 {
+                                pseudorange_l2_m = Some(val);
+                                break;
+                            }
+                        }
+                    }
+
                     observations.push(SatelliteObservation {
                         prn,
                         pseudorange_c1c_m: pseudorange_m,
+                        pseudorange_l2_m,
                     });
                 }
             }
