@@ -41,6 +41,16 @@ pub const MU_GPS: f64 = 3.986_005e14;
 /// Earth's rotation rate [rad/s] (WGS84 / IS-GPS-200).
 pub const OMEGA_EARTH: f64 = 7.292_115_146_7e-5;
 
+/// GPS L1 carrier frequency (154 * 10.23 MHz) [Hz].
+pub const GPS_L1_FREQ_HZ: f64 = 1_575.42e6;
+
+/// GPS L2 carrier frequency (120 * 10.23 MHz) [Hz].
+pub const GPS_L2_FREQ_HZ: f64 = 1_227.60e6;
+
+/// Einstein relativistic eccentricity clock constant `F = -2 * sqrt(MU_GPS) / c^2` [s / m^(1/2)]
+/// (IS-GPS-200, Section 20.3.3.3.3.1).
+pub const RELATIVITY_F: f64 = -4.442_807_633e-10;
+
 // ---------------------------------------------------------------------------
 // WGS84 reference ellipsoid parameters
 // ---------------------------------------------------------------------------
