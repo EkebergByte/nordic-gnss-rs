@@ -215,6 +215,7 @@ fn stress_orbit_kepler_and_rollover() {
         af0: 1.5e-4,
         af1: -2.0e-12,
         af2: 0.0,
+        tgd: -5.0e-9,
         toe,
         sqrt_a: 5153.795_890_81,
         e: 0.015,
@@ -282,6 +283,13 @@ fn stress_orbit_kepler_and_rollover() {
     newer_corrupt.toe = toe.add_seconds(5400.0).unwrap();
     newer_corrupt.sqrt_a = 1e60;
     assert!(select_ephemeris(&[eph, newer_corrupt], 12, t_after_outage).is_none());
+
+    // Boundary check: an ephemeris selected at t_rx = toe - 7200.0 s must not be rejected
+    // by compute_satellite_state due to the ~0.07 s light-travel time shift.
+    let t_rx_boundary = toe.add_seconds(-7200.0).unwrap();
+    let eph_list = [eph];
+    let selected = select_ephemeris(&eph_list, 12, t_rx_boundary).unwrap();
+    assert!(compute_satellite_state(selected, t_rx_boundary, p).is_ok());
 
     assert!(matches!(
         compute_satellite_state(&eph, toe.add_seconds(7205.0).unwrap(), p),
@@ -386,6 +394,7 @@ fn stress_rinex_obs_and_multi_gnss_nav() {
     assert_eq!(eph.toe, GpsTime::new(2450, 0.0).unwrap());
     assert!((eph.sqrt_a - 5153.795_890_81).abs() < 1e-9);
     assert!((eph.af0 + 1.5e-4).abs() < 1e-16);
+    assert!((eph.tgd + 5.0e-9).abs() < 1e-18);
 
     // End-to-end check: parsed observation + parsed ephemeris -> valid GPS orbit position
     let sat = compute_satellite_state(

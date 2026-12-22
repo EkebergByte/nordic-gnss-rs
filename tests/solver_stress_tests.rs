@@ -38,6 +38,7 @@ fn satellite_at_az_el(
         pos_ecef: rx_ecef + los_unit.scale(range_m),
         clock_bias_s,
         relativistic_clock_s: 0.0,
+        tgd_s: 0.0,
     }
 }
 
@@ -293,6 +294,7 @@ fn stress_solve_epoch_elevation_mask_filters_low_multipath_satellites() {
             af0: 1e-5 * (idx as f64 + 1.0),
             af1: 0.0,
             af2: 0.0,
+            tgd: 0.0,
             toe: t0,
             sqrt_a: 5153.795_890_81,
             e: 0.005,
