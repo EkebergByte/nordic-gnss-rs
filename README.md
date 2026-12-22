@@ -1,8 +1,8 @@
 # nordic-gnss-rs
 
-**A deterministic GPS/GNSS positioning engine built from scratch in pure Rust (`std` only, zero external crates).**
+A deterministic GPS/GNSS positioning engine built from scratch in pure Rust, with zero external crates.
 
-![Rust](https://img.shields.io/badge/Rust-std%20only-000000?style=flat-square&logo=rust&logoColor=white)
+![Rust](https://img.shields.io/badge/Rust-pure%20std-000000?style=flat-square&logo=rust&logoColor=white)
 ![Dependencies](https://img.shields.io/badge/Dependencies-0%20crates-10b981?style=flat-square)
 ![Version](https://img.shields.io/badge/Version-0.2.0-ff6b2b?style=flat-square)
 ![RINEX](https://img.shields.io/badge/RINEX-3.04-ff6b2b?style=flat-square)
@@ -17,23 +17,23 @@
 
 ## What This Project Is
 
-`nordic-gnss-rs` is an open-source, deterministic satellite positioning engine written in **pure Rust (`std` only)** with zero external crates and zero GNSS libraries (no RTKLIB, no `nalgebra`, no black-box APIs). Every layer — from RINEX 3.04 parsing and Keplerian orbital mechanics to matrix inversion, relativistic physics, and atmospheric modeling — is implemented explicitly so every equation can be inspected, audited, and reproduced.
+`nordic-gnss-rs` is an open-source, deterministic satellite positioning engine written in pure Rust with zero external crates and zero GNSS libraries (no RTKLIB, no `nalgebra`, no external APIs). Every layer, from RINEX 3.04 parsing and Keplerian orbital mechanics to matrix inversion, relativistic physics, and atmospheric modeling, is implemented explicitly so every equation can be inspected, audited, and reproduced.
 
 ## What This Project Does
 
-The engine takes raw radio signal measurements (**RINEX 3.04** observation and broadcast navigation files) from GPS satellites orbiting 20,200 km above Earth, computes the exact 3D position and clock bias of each satellite at signal transmission time, and solves for the receiver's location anywhere on Earth **starting cold from the center of the planet `(0, 0, 0)`** with zero prior position hints.
+The engine takes raw radio signal measurements (RINEX 3.04 observation and broadcast navigation files) from GPS satellites orbiting 20,200 km above Earth, computes the 3D position and clock bias of each satellite at signal transmission time, and solves for the receiver's location anywhere on Earth starting cold from the center of the planet `(0, 0, 0)` with no initial position guess.
 
-It then compares each epoch against the station's known reference coordinates in the local East-North-Up (ENU) frame, prints accuracy and geometry reports (`RMSE`, `P95`, `PDOP/HDOP/VDOP`) or a full step-by-step `--ablation` comparison in the console, and opens an interactive 3D Earth telemetry sheet in your browser.
+It then compares each epoch against the station's known reference coordinates in the local East-North-Up (ENU) frame, prints accuracy and geometry reports (`RMSE`, `P95`, `PDOP/HDOP/VDOP`) or a step-by-step `--ablation` comparison in the console, and opens an interactive 3D Earth telemetry sheet in your browser.
 
 ## Five-Phase Development
 
-The engine is built incrementally in **5 modular phases**, moving from bare single-frequency geometry to full physics, dynamic filtering, anti-spoofing resilience, and centimeter-level RTK. Completed phases can be toggled directly from the CLI (`--v1`, `--v2`, `--ablation`), allowing side-by-side comparison of bare geometry vs. full physical modeling on the exact same raw satellite files.
+The engine is built incrementally in 5 modular phases, moving from bare single-frequency geometry to full physics, dynamic filtering, anti-spoofing resilience, and centimeter-level RTK. Completed phases can be toggled directly from the CLI (`--v1`, `--v2`, `--ablation`), so you can compare bare geometry against full physical modeling on the exact same raw satellite files.
 
 ---
 
 ## Visual Output
 
-Running the CLI automatically generates and opens a standalone dark-mode HTML telemetry report featuring a true-scale 3D Three.js Earth (approx. 20,200 km GPS orbital shell), ENU error series, and active satellite table *(click either image to view full resolution)*:
+Running the CLI generates and opens a standalone dark-mode HTML telemetry report with a true-scale 3D Three.js Earth (approx. 20,200 km GPS orbital shell), ENU error series, and active satellite table. Click either image to view full resolution:
 
 | True-Scale 3D Orbital Geometry (`OSLS`, Oslo) | Validation Telemetry & Active GPS Constellation |
 | :---: | :---: |
@@ -43,13 +43,13 @@ Running the CLI automatically generates and opens a standalone dark-mode HTML te
 
 ## Quick Start
 
-The repository bundles **real 2-hour RINEX 3.04 samples** (240 epochs at 30 s intervals from `2026-12-16`, DOY 350) in `data/samples/` for three stations across three continents, plus matching GPS broadcast ephemerides (`BRDC00IGS`):
+The repository includes real 2-hour RINEX 3.04 samples (240 epochs at 30 s intervals from `2026-12-16`, DOY 350) in `data/samples/` for three stations across three continents, along with matching GPS broadcast ephemerides (`BRDC00IGS`):
 
-- **`OSLS`** — Oslo, Norway (Kartverket / EPN, `59.74°N`)
-- **`ALIC`** — Alice Springs, Australia (IGS, `23.67°S`)
-- **`CAS1`** — Casey Station, Antarctica (IGS, `66.28°S`)
+- `OSLS`: Oslo, Norway (Kartverket / EPN, `59.74°N`)
+- `ALIC`: Alice Springs, Australia (IGS, `23.67°S`)
+- `CAS1`: Casey Station, Antarctica (IGS, `66.28°S`)
 
-Clone and run Oslo immediately with **zero arguments** (defaults to Phase 2 full physics):
+Clone and run Oslo immediately with no arguments (defaults to Phase 2 full physics):
 
 ```bash
 git clone https://github.com/EkebergByte/nordic-gnss-rs.git
@@ -86,23 +86,23 @@ Run `cargo run --release -- --help` to view all options:
 
 ## How to Download Data
 
-No account or API key is required. Full 24-hour RINEX 3.04 files for hundreds of permanent stations worldwide are publicly available via HTTPS from the **BKG GNSS Data Center**:
+No account or API key is required. Full 24-hour RINEX 3.04 files for hundreds of permanent stations worldwide are publicly available via HTTPS from the BKG GNSS Data Center:
 
 | Data Type | Archive URL (browse `YYYY/DDD/`, e.g. `2026/350/`) | Example Filename |
 | :--- | :--- | :--- |
-| **European Stations (EPN)** — Oslo (`OSLS`), Tromsø (`TROM`), Warsaw (`JOZ2`), etc. | https://igs.bkg.bund.de/root_ftp/EUREF/obs/ | `OSLS00NOR_R_20263500000_01D_30S_MO.crx.gz` |
-| **Global Stations (IGS)** — Australia (`ALIC`), Antarctica (`CAS1`, `MCM4`), Svalbard (`NYA2`), etc. | https://igs.bkg.bund.de/root_ftp/IGS/obs/ | `MCM400ATA_R_20263500000_01D_30S_MO.crx.gz` |
-| **Global GPS Broadcast Orbits (`BRDC`)** — *one file works for every station on Earth for that day* | https://igs.bkg.bund.de/root_ftp/IGS/BRDC/ | `BRDC00IGS_R_20263500000_01D_MN.rnx.gz` |
+| European Stations (EPN): Oslo (`OSLS`), Tromsø (`TROM`), Warsaw (`JOZ2`), etc. | https://igs.bkg.bund.de/root_ftp/EUREF/obs/ | `OSLS00NOR_R_20263500000_01D_30S_MO.crx.gz` |
+| Global Stations (IGS): Australia (`ALIC`), Antarctica (`CAS1`, `MCM4`), Svalbard (`NYA2`), etc. | https://igs.bkg.bund.de/root_ftp/IGS/obs/ | `MCM400ATA_R_20263500000_01D_30S_MO.crx.gz` |
+| Global GPS Broadcast Orbits (`BRDC`): one file works for every station on Earth for that day | https://igs.bkg.bund.de/root_ftp/IGS/BRDC/ | `BRDC00IGS_R_20263500000_01D_MN.rnx.gz` |
 
-**Setup in 3 steps:**
-1. Pick any `YYYY/DDD/` folder and download **two files from the same day** into `data/raw/` (gitignored): one station observation file (`*_01D_30S_MO.crx.gz`) and one global broadcast navigation file (`BRDC00IGS_R_*_01D_MN.rnx.gz`).
+Setup in 3 steps:
+1. Pick any `YYYY/DDD/` folder and download two files from the same day into `data/raw/` (gitignored): one station observation file (`*_01D_30S_MO.crx.gz`) and one global broadcast navigation file (`BRDC00IGS_R_*_01D_MN.rnx.gz`).
 2. Decompress both files to plain `.rnx` (`.crx.gz` uses gzip + Hatanaka Compact RINEX; Python's `hatanaka` package unpacks both `.crx.gz` and `.rnx.gz` in one command):
    ```bash
    pip install hatanaka
    python -c "import glob, hatanaka; [hatanaka.decompress_on_disk(f, delete=True) for f in glob.glob('data/raw/*.gz')]"
    ```
-   *(Alternatively, use `gzip -d` followed by `crx2rnx` from RNXCMP.)*
-3. Run the engine with the 4-letter station code (or pass file paths directly):
+   Alternatively, use `gzip -d` followed by `crx2rnx` from RNXCMP.
+3. Run the engine with the 4-letter station code, or pass file paths directly:
    ```bash
    cargo run --release -- MCM4 --ablation
    cargo run --release -- path/to/station.rnx path/to/brdc.rnx --v2 --out results.csv
@@ -110,7 +110,7 @@ No account or API key is required. Full 24-hour RINEX 3.04 files for hundreds of
 
 ---
 
-## Phase 1 Mathematics — Bare GPS L1 SPP
+## Phase 1 Mathematics: Bare GPS L1 SPP
 
 Phase 1 solves single-epoch positioning from pure geometry and broadcast orbital mechanics.
 
@@ -121,20 +121,20 @@ Because GPS satellites move at approx. `3.9 km/s`, signal transmission time $t_{
 t_{tx} = t_{rx} - \frac{P}{c} - \delta t^s, \qquad \delta t^s(t) = a_{f0} + a_{f1}(t - t_{oc}) + a_{f2}(t - t_{oc})^2
 ```
 
-From elapsed ephemeris time $t_k = t_{tx} - t_{oe}$ and corrected mean motion $n = \sqrt{\mu_{\mathrm{GPS}} / A^3} + \Delta n$, the transcendental **Kepler equation** is solved for eccentric anomaly $E_k$ via quadratically convergent **Newton-Raphson iteration**:
+From elapsed ephemeris time $t_k = t_{tx} - t_{oe}$ and corrected mean motion $n = \sqrt{\mu_{\mathrm{GPS}} / A^3} + \Delta n$, the transcendental Kepler equation is solved for eccentric anomaly $E_k$ via quadratically convergent Newton-Raphson iteration:
 
 ```math
 E^{(j+1)} = E^{(j)} - \frac{E^{(j)} - e\sin E^{(j)} - M_k}{1 - e\cos E^{(j)}}, \qquad M_k = M_0 + n t_k
 ```
 
-True anomaly $\nu_k$ is combined with second-harmonic gravitational perturbations $(\delta u_k, \delta r_k, \delta i_k)$ and rotated into Earth-Centered Earth-Fixed (**ECEF**) coordinates:
+True anomaly $\nu_k$ is combined with second-harmonic gravitational perturbations $(\delta u_k, \delta r_k, \delta i_k)$ and rotated into Earth-Centered Earth-Fixed (ECEF) coordinates:
 
 ```math
 \nu_k = \mathrm{atan2}\left(\sqrt{1 - e^2}\sin E_k,\; \cos E_k - e\right), \qquad \Omega_k = \Omega_0 + (\dot{\Omega} - \dot{\Omega}_e) t_k - \dot{\Omega}_e t_{oe}
 ```
 
 ### 2. Nonlinear Gauss-Newton Least Squares in ECEF
-For $m \ge 4$ satellites, we estimate $\mathbf{x} = [x_r, y_r, z_r, c\,\delta t_r]^T \in \mathbb{R}^4$ by linearizing the pseudorange equations $\tilde{P}_i = \rho_i(\mathbf{r}) + b + \varepsilon_i$ (where $\tilde{P}_i = P_i + c\,\delta t^s_i$) around the current iterate via a 1st-order Taylor expansion (**Jacobian design matrix** $H$):
+For $m \ge 4$ satellites, we estimate $\mathbf{x} = [x_r, y_r, z_r, c\,\delta t_r]^T \in \mathbb{R}^4$ by linearizing the pseudorange equations $\tilde{P}_i = \rho_i(\mathbf{r}) + b + \varepsilon_i$ (where $\tilde{P}_i = P_i + c\,\delta t^s_i$) around the current iterate via a 1st-order Taylor expansion (Jacobian design matrix $H$):
 
 ```math
 H = \begin{bmatrix}
@@ -144,22 +144,22 @@ H = \begin{bmatrix}
 \end{bmatrix} \in \mathbb{R}^{m \times 4}
 ```
 
-Viewing $H : \mathbb{R}^4 \to \mathbb{R}^m$ as a linear map between finite-dimensional Hilbert spaces, a unique least-squares update exists when $H$ is **injective** ($\mathrm{rank}(H) = 4$). The orthogonal projection of the residual vector $\Delta\mathbf{y}$ onto $\mathrm{im}(H)$ yields the **normal equations**:
+Viewing $H : \mathbb{R}^4 \to \mathbb{R}^m$ as a linear map between finite-dimensional Hilbert spaces, a unique least-squares update exists when $H$ is injective ($\mathrm{rank}(H) = 4$). The orthogonal projection of the residual vector $\Delta\mathbf{y}$ onto $\mathrm{im}(H)$ yields the normal equations:
 
 ```math
 (H^T H)\,\Delta\mathbf{x} = H^T \Delta\mathbf{y}, \qquad \mathbf{x}^{(k+1)} = \mathbf{x}^{(k)} + \Delta\mathbf{x}
 ```
 
-solved via custom $4 \times 4$ **Gauss-Jordan elimination with partial pivoting** until $\lVert \Delta\mathbf{x} \rVert_2 < 10^{-4}\ \mathrm{m}$ (satisfying $H^T \mathbf{r}_{\mathrm{post}} = \mathbf{0}$ at convergence).
+solved via custom $4 \times 4$ Gauss-Jordan elimination with partial pivoting until $\lVert \Delta\mathbf{x} \rVert_2 < 10^{-4}\ \mathrm{m}$ (satisfying $H^T \mathbf{r}_{\mathrm{post}} = \mathbf{0}$ at convergence).
 
 ### 3. WGS84 Geodesy, ENU Tangent Plane & DOP
-ECEF coordinates are converted to WGS84 $(\varphi, \lambda, h)$ via pole-safe fixed-point iteration and rotated into the local East-North-Up (**ENU**) tangent plane by an orthogonal matrix $R_{\mathrm{ENU}} \in SO(3)$:
+ECEF coordinates are converted to WGS84 $(\varphi, \lambda, h)$ via pole-safe fixed-point iteration and rotated into the local East-North-Up (ENU) tangent plane by an orthogonal matrix $R_{\mathrm{ENU}} \in SO(3)$:
 
 ```math
 \varphi_{k+1} = \mathrm{atan2}\left(Z + e^2 N_k \sin\varphi_k,\; p\right), \qquad N_k = \frac{a}{\sqrt{1 - e^2 \sin^2\varphi_k}}
 ```
 
-Propagating the geometric cofactor matrix $Q_{\mathrm{ECEF}} = (H^T H)^{-1}$ into ENU yields the dimensionless **Dilution of Precision (DOP)** multipliers:
+Propagating the geometric cofactor matrix $Q_{\mathrm{ECEF}} = (H^T H)^{-1}$ into ENU yields the dimensionless Dilution of Precision (DOP) multipliers:
 
 ```math
 Q_{\mathrm{ENU}} = R_{\mathrm{ENU}}\, Q_{xyz}\, R_{\mathrm{ENU}}^T
@@ -171,7 +171,7 @@ Q_{\mathrm{ENU}} = R_{\mathrm{ENU}}\, Q_{xyz}\, R_{\mathrm{ENU}}^T
 
 ---
 
-## Phase 2 Mathematics — Physics & Error Budget (WLS)
+## Phase 2 Mathematics: Physics & Error Budget (WLS)
 
 Phase 2 adds five physical and statistical models on top of the Phase 1 solver, eliminating systematic errors from Earth rotation, relativity, and the atmosphere.
 
@@ -228,11 +228,11 @@ while pure geometric DOP continues to be evaluated from the unweighted $(H^T H)^
 
 ## Roadmap
 
-- ✅ **Phase 1 — Bare GPS L1 SPP:** RINEX 3.04 parser, Kepler orbits, Gauss-Newton LS in ECEF, WGS84/ENU, DOP, validation across Norway/Australia/Antarctica, 3D telemetry viewer.
-- ✅ **Phase 2 — Physics & Error Budget:** Sagnac Earth rotation, Einstein relativistic clock correction, Saastamoinen troposphere, dual-frequency Ionosphere-Free (L1/L2), elevation WLS weighting, and 6-step `--ablation` CLI.
-- ⬜ **Phase 3 — Dynamics & Smartphone Data:** Extended Kalman Filter (EKF) with Doppler velocity, Differential GNSS (DGNSS) from `OSLS`, and raw Google GNSSLogger walks in Oslo.
-- ⬜ **Phase 4 — Resilience & Security:** Huber M-estimator / RANSAC for urban multipath + RAIM ($\chi^2$ residual & Doppler consistency checks) for jamming/spoofing detection.
-- ⬜ **Phase 5 — RTK:** Carrier-phase RTK (centimeter-level accuracy), Multi-GNSS (Galileo + Arctic), and live NTRIP/RTCM 3.2 streaming.
+- ✅ Phase 1 (Bare GPS L1 SPP): RINEX 3.04 parser, Kepler orbits, Gauss-Newton LS in ECEF, WGS84/ENU, DOP, validation across Norway/Australia/Antarctica, 3D telemetry viewer.
+- ✅ Phase 2 (Physics & Error Budget): Sagnac Earth rotation, Einstein relativistic clock correction, Saastamoinen troposphere, dual-frequency Ionosphere-Free (L1/L2), elevation WLS weighting, and 6-step `--ablation` CLI.
+- ⬜ Phase 3 (Dynamics & Smartphone Data): Extended Kalman Filter (EKF) with Doppler velocity, Differential GNSS (DGNSS) from `OSLS`, and raw Google GNSSLogger walks in Oslo.
+- ⬜ Phase 4 (Resilience & Security): Huber M-estimator / RANSAC for urban multipath + RAIM ($\chi^2$ residual & Doppler consistency checks) for jamming/spoofing detection.
+- ⬜ Phase 5 (RTK): Carrier-phase RTK (centimeter-level accuracy), Multi-GNSS (Galileo + Arctic), and live NTRIP/RTCM 3.2 streaming.
 
 ---
 
