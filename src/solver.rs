@@ -1,8 +1,10 @@
-//! Single Point Positioning (SPP) Gauss-Newton least-squares solver in ECEF.
+//! Single Point Positioning (SPP) Gauss-Newton OLS/WLS solver in ECEF.
 //!
-//! Solves the nonlinear GPS L1 pseudorange system for 4 unknowns `(x_r, y_r, z_r, c * δt_r)`
+//! Solves the nonlinear GPS pseudorange system for 4 unknowns `(x_r, y_r, z_r, c * δt_r)`
 //! using iterative Gauss-Newton least squares with an explicit 4×4 Gauss-Jordan inverter
-//! (partial pivoting) and optional elevation-mask filtering.
+//! (partial pivoting), optional elevation-mask filtering, and Phase 2 physical models
+//! (Sagnac rotation, Einstein relativity, Saastamoinen troposphere, L1/L2 Ionosphere-Free,
+//! and elevation-dependent WLS weights).
 
 use std::error::Error;
 use std::fmt;
@@ -11,13 +13,19 @@ use crate::constants::{
     DEFAULT_ELEVATION_MASK_DEG, MIN_SATELLITES_SPP, SPEED_OF_LIGHT, SPP_CONVERGENCE_M,
     SPP_MAX_ITER,
 };
-use crate::coords::compute_az_el;
+use crate::coords::{compute_az_el, ecef_to_geodetic};
+use crate::corrections::{apply_sagnac_rotation, ionosphere_free_pseudorange};
 use crate::orbit::{compute_satellite_state, select_ephemeris, GpsEphemeris};
 use crate::rinex::ObservationEpoch;
+use crate::troposphere::{elevation_weight, saastamoinen_delay};
 use crate::types::{EpochSolution, SatelliteState, Vec3};
 
-/// Pivot magnitude threshold below which `H^T H` is treated as singular.
+/// Pivot magnitude threshold below which `H^T W H` or `H^T H` is treated as singular.
 const SINGULAR_PIVOT_THRESHOLD: f64 = 1e-12;
+
+/// Minimum ECEF radius [m] at which the receiver estimate is considered near Earth's surface
+/// (safely outside the Earth-center singularity for geodetic/tropospheric evaluation).
+const SURFACE_RADIUS_THRESHOLD_M: f64 = 1_000_000.0;
 
 /// Error returned when Single Point Positioning fails for an epoch.
 #[derive(Debug, Clone, PartialEq)]
@@ -43,7 +51,7 @@ impl fmt::Display for SolverError {
             Self::SingularGeometry { min_pivot } => {
                 write!(
                     f,
-                    "[solver::invert_4x4] singular or ill-conditioned normal matrix H^T H (pivot = {min_pivot:.3e})"
+                    "[solver::invert_4x4] singular or ill-conditioned normal matrix (pivot = {min_pivot:.3e})"
                 )
             }
             Self::DidNotConverge {
@@ -64,28 +72,64 @@ impl fmt::Display for SolverError {
 
 impl Error for SolverError {}
 
-/// Configuration for Phase 1 Single Point Positioning.
+/// Configuration for Single Point Positioning (Phase 1 bare SPP through Phase 2 full physics WLS).
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct SolverConfig {
     /// Initial receiver ECEF guess [m]. Defaults to Earth center `(0, 0, 0)`.
     pub initial_position_ecef: Vec3,
     /// Minimum satellite elevation angle [deg] above the local horizon (`0.0` disables masking).
     pub elevation_mask_deg: f64,
+    /// Enable Sagnac Earth-rotation correction during signal flight time.
+    pub use_sagnac: bool,
+    /// Enable Einstein relativistic eccentricity clock correction `Δt_rel`.
+    pub use_relativity: bool,
+    /// Enable Saastamoinen + Black-Eisner tropospheric delay correction.
+    pub use_troposphere: bool,
+    /// Enable dual-frequency L1/L2 Ionosphere-Free pseudorange combination.
+    pub use_ionosphere_free: bool,
+    /// Enable elevation-dependent WLS weights `w_i = sin^2(el_i)`.
+    pub use_elevation_weights: bool,
+}
+
+impl SolverConfig {
+    /// Phase 1 baseline: bare GPS L1 code SPP with all Phase 2 physics models disabled.
+    pub fn phase1_bare() -> Self {
+        Self {
+            initial_position_ecef: Vec3::zero(),
+            elevation_mask_deg: DEFAULT_ELEVATION_MASK_DEG,
+            use_sagnac: false,
+            use_relativity: false,
+            use_troposphere: false,
+            use_ionosphere_free: false,
+            use_elevation_weights: false,
+        }
+    }
+
+    /// Phase 2 full physics: Sagnac + Einstein relativity + Saastamoinen troposphere +
+    /// L1/L2 Ionosphere-Free + elevation-dependent WLS weighting.
+    pub fn phase2_full() -> Self {
+        Self {
+            initial_position_ecef: Vec3::zero(),
+            elevation_mask_deg: DEFAULT_ELEVATION_MASK_DEG,
+            use_sagnac: true,
+            use_relativity: true,
+            use_troposphere: true,
+            use_ionosphere_free: true,
+            use_elevation_weights: true,
+        }
+    }
 }
 
 impl Default for SolverConfig {
     fn default() -> Self {
-        Self {
-            initial_position_ecef: Vec3::zero(),
-            elevation_mask_deg: DEFAULT_ELEVATION_MASK_DEG,
-        }
+        Self::phase1_bare()
     }
 }
 
 /// Inverts a 4×4 matrix using Gauss-Jordan elimination with partial pivoting.
 ///
-/// Used to compute the cofactor matrix `Q_ECEF = (H^T H)^(-1)` and the Gauss-Newton
-/// update step `Δx = Q_ECEF * (H^T Δy)` without external linear algebra dependencies.
+/// Used to solve `(H^T W H) Δx = H^T W Δy` and compute the geometric cofactor
+/// matrix `Q_ECEF = (H^T H)^(-1)` without external linear algebra dependencies.
 pub fn invert_4x4(matrix: [[f64; 4]; 4]) -> Result<[[f64; 4]; 4], SolverError> {
     for row in &matrix {
         if row.iter().any(|v| !v.is_finite()) {
@@ -159,13 +203,29 @@ pub fn invert_4x4(matrix: [[f64; 4]; 4]) -> Result<[[f64; 4]; 4], SolverError> {
     Ok(inverse)
 }
 
-/// Solves Single Point Positioning for a prepared set of satellites and L1 pseudoranges.
-///
-/// Iteratively solves `(H^T H) Δx = H^T Δy` until `||Δx||_2 < SPP_CONVERGENCE_M` (0.1 mm).
+/// Phase 1 bare SPP entry point (preserved for full backward compatibility).
 pub fn solve_single_point_positioning(
     satellites: &[SatelliteState],
     pseudoranges_m: &[f64],
     initial_position_ecef: Vec3,
+) -> Result<EpochSolution, SolverError> {
+    let config = SolverConfig {
+        initial_position_ecef,
+        ..SolverConfig::phase1_bare()
+    };
+    solve_single_point_positioning_with_config(satellites, pseudoranges_m, &config)
+}
+
+/// Solves Single Point Positioning for a prepared set of satellites and pseudoranges
+/// using the physical models and weighting enabled in `config`.
+///
+/// Iteratively solves `(H^T W H) Δx = H^T W Δy` until `||Δx||_2 < SPP_CONVERGENCE_M` (0.1 mm),
+/// and always stores the pure unweighted geometric cofactor matrix `Q_ECEF = (H^T H)^(-1)`
+/// in [`EpochSolution`] for accurate DOP computation.
+pub fn solve_single_point_positioning_with_config(
+    satellites: &[SatelliteState],
+    pseudoranges_m: &[f64],
+    config: &SolverConfig,
 ) -> Result<EpochSolution, SolverError> {
     if satellites.len() != pseudoranges_m.len() {
         return Err(SolverError::InvalidInput {
@@ -178,14 +238,17 @@ pub fn solve_single_point_positioning(
             required: MIN_SATELLITES_SPP,
         });
     }
-    if !initial_position_ecef.is_finite() {
+    if !config.initial_position_ecef.is_finite() {
         return Err(SolverError::InvalidInput {
             reason: "initial_position_ecef contains non-finite values",
         });
     }
 
     for (sat, &pr) in satellites.iter().zip(pseudoranges_m.iter()) {
-        if !sat.pos_ecef.is_finite() || !sat.clock_bias_s.is_finite() {
+        if !sat.pos_ecef.is_finite()
+            || !sat.clock_bias_s.is_finite()
+            || !sat.relativistic_clock_s.is_finite()
+        {
             return Err(SolverError::InvalidInput {
                 reason: "satellite state contains non-finite position or clock bias",
             });
@@ -197,16 +260,36 @@ pub fn solve_single_point_positioning(
         }
     }
 
-    let mut receiver_pos = initial_position_ecef;
+    let mut receiver_pos = config.initial_position_ecef;
     let mut clock_bias_m = 0.0_f64;
     let mut last_step_m = f64::INFINITY;
 
     for iteration in 1..=SPP_MAX_ITER {
-        let mut normal = [[0.0_f64; 4]; 4];
-        let mut rhs = [0.0_f64; 4];
+        let mut normal_wls = [[0.0_f64; 4]; 4];
+        let mut normal_geom = [[0.0_f64; 4]; 4];
+        let mut rhs_wls = [0.0_f64; 4];
+
+        // Geodetic receiver position is only defined once the iterate leaves Earth's center.
+        let receiver_geo = if receiver_pos.norm() > SURFACE_RADIUS_THRESHOLD_M {
+            ecef_to_geodetic(receiver_pos).ok()
+        } else {
+            None
+        };
 
         for (sat, &pr) in satellites.iter().zip(pseudoranges_m.iter()) {
-            let diff = sat.pos_ecef - receiver_pos;
+            let sat_pos = if config.use_sagnac {
+                let approx_range = sat.pos_ecef.distance(receiver_pos);
+                let travel_time_s = approx_range / SPEED_OF_LIGHT;
+                apply_sagnac_rotation(sat.pos_ecef, travel_time_s).map_err(|_| {
+                    SolverError::InvalidInput {
+                        reason: "Sagnac rotation failed on satellite position",
+                    }
+                })?
+            } else {
+                sat.pos_ecef
+            };
+
+            let diff = sat_pos - receiver_pos;
             let geometric_range = diff.norm();
             if !geometric_range.is_finite() || geometric_range < 1.0 {
                 return Err(SolverError::InvalidInput {
@@ -214,7 +297,34 @@ pub fn solve_single_point_positioning(
                 });
             }
 
-            let corrected_pr = pr + SPEED_OF_LIGHT * sat.clock_bias_s;
+            let sat_clock_s = if config.use_relativity {
+                sat.clock_bias_s + sat.relativistic_clock_s
+            } else {
+                sat.clock_bias_s
+            };
+
+            // Compute local elevation once near Earth's surface (for troposphere & WLS weights).
+            let elevation_rad = if receiver_geo.is_some()
+                && (config.use_troposphere || config.use_elevation_weights)
+            {
+                compute_az_el(receiver_pos, sat_pos)
+                    .ok()
+                    .map(|look| look.el_rad.max(0.0))
+            } else {
+                None
+            };
+
+            let tropo_delay_m = match (config.use_troposphere, receiver_geo, elevation_rad) {
+                (true, Some(geo), Some(el)) => saastamoinen_delay(geo, el).unwrap_or(0.0),
+                _ => 0.0,
+            };
+
+            let weight = match (config.use_elevation_weights, elevation_rad) {
+                (true, Some(el)) => elevation_weight(el).unwrap_or(1.0),
+                _ => 1.0,
+            };
+
+            let corrected_pr = pr + SPEED_OF_LIGHT * sat_clock_s - tropo_delay_m;
             let residual = corrected_pr - (geometric_range + clock_bias_m);
 
             // Row of the Jacobian H: [-unit_vector_to_satellite, 1].
@@ -226,19 +336,21 @@ pub fn solve_single_point_positioning(
             ];
 
             for r in 0..4 {
-                rhs[r] += h[r] * residual;
+                rhs_wls[r] += weight * h[r] * residual;
                 for c in 0..4 {
-                    normal[r][c] += h[r] * h[c];
+                    let hh = h[r] * h[c];
+                    normal_wls[r][c] += weight * hh;
+                    normal_geom[r][c] += hh;
                 }
             }
         }
 
-        let q_ecef = invert_4x4(normal)?;
+        let q_wls = invert_4x4(normal_wls)?;
 
         let mut delta_x = [0.0_f64; 4];
         for r in 0..4 {
             for c in 0..4 {
-                delta_x[r] += q_ecef[r][c] * rhs[c];
+                delta_x[r] += q_wls[r][c] * rhs_wls[c];
             }
         }
 
@@ -256,11 +368,44 @@ pub fn solve_single_point_positioning(
             .sqrt();
 
         if last_step_m < SPP_CONVERGENCE_M {
-            // Compute final post-fit residuals at the converged state.
+            // Pure geometric Q_ECEF = (H^T H)^(-1) for DOP (unweighted by definition).
+            let q_ecef = if config.use_elevation_weights {
+                invert_4x4(normal_geom)?
+            } else {
+                q_wls
+            };
+
+            // Compute final post-fit residuals with the exact same physical model at convergence.
+            let final_geo = if receiver_pos.norm() > SURFACE_RADIUS_THRESHOLD_M {
+                ecef_to_geodetic(receiver_pos).ok()
+            } else {
+                None
+            };
             let mut residuals_m = Vec::with_capacity(satellites.len());
             for (sat, &pr) in satellites.iter().zip(pseudoranges_m.iter()) {
-                let geometric_range = sat.pos_ecef.distance(receiver_pos);
-                let corrected_pr = pr + SPEED_OF_LIGHT * sat.clock_bias_s;
+                let sat_pos = if config.use_sagnac {
+                    let travel_time_s = sat.pos_ecef.distance(receiver_pos) / SPEED_OF_LIGHT;
+                    apply_sagnac_rotation(sat.pos_ecef, travel_time_s).unwrap_or(sat.pos_ecef)
+                } else {
+                    sat.pos_ecef
+                };
+                let geometric_range = sat_pos.distance(receiver_pos);
+                let sat_clock_s = if config.use_relativity {
+                    sat.clock_bias_s + sat.relativistic_clock_s
+                } else {
+                    sat.clock_bias_s
+                };
+                let tropo_delay_m = if config.use_troposphere {
+                    match (final_geo, compute_az_el(receiver_pos, sat_pos).ok()) {
+                        (Some(geo), Some(look)) => {
+                            saastamoinen_delay(geo, look.el_rad.max(0.0)).unwrap_or(0.0)
+                        }
+                        _ => 0.0,
+                    }
+                } else {
+                    0.0
+                };
+                let corrected_pr = pr + SPEED_OF_LIGHT * sat_clock_s - tropo_delay_m;
                 residuals_m.push(corrected_pr - (geometric_range + clock_bias_m));
             }
 
@@ -282,11 +427,11 @@ pub fn solve_single_point_positioning(
     })
 }
 
-/// Runs the complete Phase 1 SPP pipeline on a single RINEX observation epoch.
+/// Runs the complete SPP/WLS pipeline on a single RINEX observation epoch.
 ///
-/// Matches each GPS observation with its closest healthy broadcast ephemeris, computes
-/// satellite positions at transmission time, optionally filters low-elevation satellites,
-/// and solves for `(x_r, y_r, z_r, c * δt_r)`.
+/// Matches each GPS observation with its closest healthy broadcast ephemeris, optionally
+/// forms the dual-frequency L1/L2 Ionosphere-Free pseudorange, computes satellite states,
+/// applies the elevation mask, and solves for `(x_r, y_r, z_r, c * δt_r)`.
 pub fn solve_epoch(
     epoch: &ObservationEpoch,
     ephemerides: &[GpsEphemeris],
@@ -310,9 +455,22 @@ pub fn solve_epoch(
         let Some(eph) = select_ephemeris(ephemerides, obs.prn, epoch.time) else {
             continue;
         };
-        if let Ok(sat_state) = compute_satellite_state(eph, epoch.time, obs.pseudorange_c1c_m) {
+
+        let effective_pr_m = if config.use_ionosphere_free {
+            let Some(l2_m) = obs.pseudorange_l2_m else {
+                continue;
+            };
+            match ionosphere_free_pseudorange(obs.pseudorange_c1c_m, l2_m) {
+                Ok(p_if) => p_if,
+                Err(_) => continue,
+            }
+        } else {
+            obs.pseudorange_c1c_m
+        };
+
+        if let Ok(sat_state) = compute_satellite_state(eph, epoch.time, effective_pr_m) {
             all_satellites.push(sat_state);
-            all_pseudoranges.push(obs.pseudorange_c1c_m);
+            all_pseudoranges.push(effective_pr_m);
         }
     }
 
@@ -324,19 +482,20 @@ pub fn solve_epoch(
     }
 
     if config.elevation_mask_deg == 0.0 {
-        return solve_single_point_positioning(
+        return solve_single_point_positioning_with_config(
             &all_satellites,
             &all_pseudoranges,
-            config.initial_position_ecef,
+            config,
         );
     }
 
     // If starting from Earth center (0, 0, 0), run an unmasked first pass so we have
     // a surface position before evaluating local horizon elevation angles.
-    let approx_pos = if config.initial_position_ecef.norm() > 1_000.0 {
+    let approx_pos = if config.initial_position_ecef.norm() > SURFACE_RADIUS_THRESHOLD_M {
         config.initial_position_ecef
     } else {
-        solve_single_point_positioning(&all_satellites, &all_pseudoranges, Vec3::zero())?.pos_ecef
+        solve_single_point_positioning_with_config(&all_satellites, &all_pseudoranges, config)?
+            .pos_ecef
     };
 
     let mut filtered_satellites = Vec::with_capacity(all_satellites.len());
@@ -358,5 +517,13 @@ pub fn solve_epoch(
         });
     }
 
-    solve_single_point_positioning(&filtered_satellites, &filtered_pseudoranges, approx_pos)
+    let final_config = SolverConfig {
+        initial_position_ecef: approx_pos,
+        ..*config
+    };
+    solve_single_point_positioning_with_config(
+        &filtered_satellites,
+        &filtered_pseudoranges,
+        &final_config,
+    )
 }
