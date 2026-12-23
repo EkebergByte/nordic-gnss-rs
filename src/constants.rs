@@ -47,6 +47,12 @@ pub const GPS_L1_FREQ_HZ: f64 = 1_575.42e6;
 /// GPS L2 carrier frequency (120 * 10.23 MHz) [Hz].
 pub const GPS_L2_FREQ_HZ: f64 = 1_227.60e6;
 
+/// GPS L1 carrier wavelength `c / f_1` [m] (~0.1903 m), used to convert Doppler [Hz] to range-rate [m/s].
+pub const GPS_L1_WAVELENGTH_M: f64 = SPEED_OF_LIGHT / GPS_L1_FREQ_HZ;
+
+/// GPS L2 carrier wavelength `c / f_2` [m] (~0.2442 m).
+pub const GPS_L2_WAVELENGTH_M: f64 = SPEED_OF_LIGHT / GPS_L2_FREQ_HZ;
+
 /// Einstein relativistic eccentricity clock constant `F = -2 * sqrt(MU_GPS) / c^2` [s / m^(1/2)]
 /// (IS-GPS-200, Section 20.3.3.3.3.1).
 pub const RELATIVITY_F: f64 = -4.442_807_633e-10;
