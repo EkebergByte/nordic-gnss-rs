@@ -71,7 +71,7 @@ impl From<TimeError> for RinexError {
     }
 }
 
-/// Single GPS satellite code pseudorange observation within an epoch (L1 + optional L2).
+/// Single GPS satellite observation within an epoch (L1 code + optional L2, Doppler, and C/N0).
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct SatelliteObservation {
     /// GPS satellite PRN number (`1..=32`).
@@ -80,6 +80,10 @@ pub struct SatelliteObservation {
     pub pseudorange_c1c_m: f64,
     /// Optional raw GPS L2 code pseudorange (`C2W`, fallback `C2L`/`C2X`/`C2S`/`C2P`) [m].
     pub pseudorange_l2_m: Option<f64>,
+    /// Optional GPS L1 C/A Doppler shift (`D1C`) [Hz].
+    pub doppler_d1c_hz: Option<f64>,
+    /// Optional GPS L1 C/A carrier-to-noise density ratio (`S1C`) [dB-Hz].
+    pub snr_s1c_dbhz: Option<f64>,
 }
 
 /// Single observation epoch from a RINEX 3.04 observation file.
@@ -210,6 +214,10 @@ pub fn parse_observation_str(content: &str) -> Result<ObservationFile, RinexErro
         .filter_map(|&target| gps_obs_types.iter().position(|code| code == target))
         .collect();
 
+    // Optional Phase 3/4 columns: GPS L1 Doppler (D1C) and signal strength (S1C).
+    let d1c_column = gps_obs_types.iter().position(|code| code == "D1C");
+    let s1c_column = gps_obs_types.iter().position(|code| code == "S1C");
+
     // 2. Parse epochs
     let mut epochs = Vec::new();
 
@@ -310,10 +318,24 @@ pub fn parse_observation_str(content: &str) -> Result<ObservationFile, RinexErro
                         }
                     }
 
+                    let doppler_d1c_hz = d1c_column.and_then(|col| {
+                        let start = 3 + col * 16;
+                        parse_rinex_float(slice_columns(sat_line, start, start + 14))
+                            .filter(|v| v.is_finite())
+                    });
+
+                    let snr_s1c_dbhz = s1c_column.and_then(|col| {
+                        let start = 3 + col * 16;
+                        parse_rinex_float(slice_columns(sat_line, start, start + 14))
+                            .filter(|v| v.is_finite() && *v > 0.0)
+                    });
+
                     observations.push(SatelliteObservation {
                         prn,
                         pseudorange_c1c_m: pseudorange_m,
                         pseudorange_l2_m,
+                        doppler_d1c_hz,
+                        snr_s1c_dbhz,
                     });
                 }
             }

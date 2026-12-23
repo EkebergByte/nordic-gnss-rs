@@ -334,6 +334,8 @@ fn stress_solve_epoch_elevation_mask_filters_low_multipath_satellites() {
                 prn: eph.prn,
                 pseudorange_c1c_m: pr,
                 pseudorange_l2_m: None,
+                doppler_d1c_hz: None,
+                snr_s1c_dbhz: None,
             });
         } else if look.el_deg() > 0.0 {
             low_count += 1;
@@ -341,6 +343,8 @@ fn stress_solve_epoch_elevation_mask_filters_low_multipath_satellites() {
                 prn: eph.prn,
                 pseudorange_c1c_m: pr + 500.0, // corrupted low-elevation multipath!
                 pseudorange_l2_m: None,
+                doppler_d1c_hz: None,
+                snr_s1c_dbhz: None,
             });
         }
     }
