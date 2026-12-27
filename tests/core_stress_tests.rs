@@ -254,6 +254,51 @@ fn stress_orbit_kepler_and_rollover() {
     let bias = satellite_clock_bias(&eph, toe.add_seconds(100.0).unwrap()).unwrap();
     assert!((bias - (1.5e-4 - 2.0e-10)).abs() < 1e-18);
 
+    // Analytical satellite velocity & relativistic clock drift vs central finite difference
+    // using realistic non-zero second-harmonic perturbations (cuc/cus/crc/crs/cic/cis), idot, and af2.
+    let mut perturbed = eph;
+    perturbed.af2 = 1.5e-18;
+    perturbed.idot = -3.2e-10;
+    perturbed.cuc = 1.2e-6;
+    perturbed.cus = -2.4e-6;
+    perturbed.crc = 210.5;
+    perturbed.crs = -45.2;
+    perturbed.cic = 1.8e-7;
+    perturbed.cis = -1.1e-7;
+
+    let h = 1e-3; // 1 ms central difference step
+    let s_mid = compute_satellite_state(&perturbed, t_rx, p).unwrap();
+    let s_plus = compute_satellite_state(&perturbed, t_rx.add_seconds(h).unwrap(), p).unwrap();
+    let s_minus = compute_satellite_state(&perturbed, t_rx.add_seconds(-h).unwrap(), p).unwrap();
+
+    // Note: t_tx shifts by dt * (1 - clock_drift), which differs from dt by ~1e-12; negligible at 1e-4 m/s.
+    let vel_fd = (s_plus.pos_ecef - s_minus.pos_ecef).scale(1.0 / (2.0 * h));
+    let vel_err_mps = (s_mid.vel_ecef - vel_fd).norm();
+    assert!(
+        vel_err_mps < 1e-4,
+        "analytical vel_ecef disagrees with central finite diff by {vel_err_mps} m/s"
+    );
+    // GPS orbital speed in ECEF is ~3.0 - 4.0 km/s (rotating frame)
+    let speed = s_mid.vel_ecef.norm();
+    assert!(
+        speed > 2_500.0 && speed < 4_500.0,
+        "unexpected GPS ECEF speed: {speed} m/s"
+    );
+
+    let rel_drift_fd = (s_plus.relativistic_clock_s - s_minus.relativistic_clock_s) / (2.0 * h);
+    let rel_drift_err = (s_mid.relativistic_clock_drift_s_per_s - rel_drift_fd).abs();
+    assert!(
+        rel_drift_err < 1e-14,
+        "analytical relativistic clock drift disagrees with finite diff by {rel_drift_err} s/s"
+    );
+
+    let clk_drift_fd = (s_plus.clock_bias_s - s_minus.clock_bias_s) / (2.0 * h);
+    let clk_drift_err = (s_mid.clock_drift_s_per_s - clk_drift_fd).abs();
+    assert!(
+        clk_drift_err < 1e-15,
+        "analytical clock drift disagrees with finite diff by {clk_drift_err} s/s"
+    );
+
     // Rejection of unhealthy, expired, invalid PRN, and corrupt ephemeris
     let mut bad = eph;
     bad.satellite_health = 1;

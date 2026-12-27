@@ -208,10 +208,16 @@ pub struct SatelliteState {
     pub prn: u8,
     /// Satellite position in ECEF at transmission time [m].
     pub pos_ecef: Vec3,
+    /// Satellite velocity in ECEF at transmission time [m/s] (analytical IS-GPS-200 derivative).
+    pub vel_ecef: Vec3,
     /// Polynomial satellite clock bias correction δt^s [s].
     pub clock_bias_s: f64,
+    /// Polynomial satellite clock drift rate d(δt^s)/dt = a_f1 + 2*a_f2*(t - t_oc) [s/s].
+    pub clock_drift_s_per_s: f64,
     /// Einstein relativistic eccentricity clock correction Δt_rel [s] (Phase 2).
     pub relativistic_clock_s: f64,
+    /// Time derivative of relativistic clock correction d(Δt_rel)/dt = F * e * sqrt(A) * cos(E_k) * E_dot [s/s].
+    pub relativistic_clock_drift_s_per_s: f64,
     /// Broadcast group delay differential T_GD [s] (IS-GPS-200 §20.3.3.3.3.2;
     /// subtracted from satellite clock in single-frequency L1 mode, cancels in L1/L2 IF).
     pub tgd_s: f64,

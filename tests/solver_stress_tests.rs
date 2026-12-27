@@ -36,8 +36,11 @@ fn satellite_at_az_el(
     SatelliteState {
         prn,
         pos_ecef: rx_ecef + los_unit.scale(range_m),
+        vel_ecef: Vec3::zero(),
         clock_bias_s,
+        clock_drift_s_per_s: 0.0,
         relativistic_clock_s: 0.0,
+        relativistic_clock_drift_s_per_s: 0.0,
         tgd_s: 0.0,
     }
 }

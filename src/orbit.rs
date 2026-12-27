@@ -8,7 +8,7 @@ use std::f64::consts::{PI, TAU};
 use std::fmt;
 
 use crate::constants::{
-    KEPLER_MAX_ITER, KEPLER_TOLERANCE_RAD, MAX_EPHEMERIS_AGE_S, MU_GPS, OMEGA_EARTH,
+    KEPLER_MAX_ITER, KEPLER_TOLERANCE_RAD, MAX_EPHEMERIS_AGE_S, MU_GPS, OMEGA_EARTH, RELATIVITY_F,
     SPEED_OF_LIGHT,
 };
 use crate::corrections::{relativistic_clock_correction, CorrectionError};
@@ -280,7 +280,30 @@ pub fn satellite_clock_bias(ephemeris: &GpsEphemeris, t: GpsTime) -> Result<f64,
     ephemeris.validate()?;
     let dt = t.diff_seconds(ephemeris.toc);
     let bias_s = ephemeris.af0 + ephemeris.af1 * dt + ephemeris.af2 * dt * dt;
+    if !bias_s.is_finite() {
+        return Err(OrbitError::InvalidEphemeris {
+            prn: ephemeris.prn,
+            reason: "computed non-finite satellite clock bias",
+        });
+    }
     Ok(bias_s)
+}
+
+/// Computes the polynomial satellite clock drift `d(δt^s)/dt = a_f1 + 2 * a_f2 * dt` [s/s].
+///
+/// The relativistic clock drift `d(Δt_rel)/dt = F * e * sqrt(A) * cos(E_k) * E_dot` is
+/// computed alongside orbital velocity in [`compute_satellite_state`].
+pub fn satellite_clock_drift(ephemeris: &GpsEphemeris, t: GpsTime) -> Result<f64, OrbitError> {
+    ephemeris.validate()?;
+    let dt = t.diff_seconds(ephemeris.toc);
+    let drift = ephemeris.af1 + 2.0 * ephemeris.af2 * dt;
+    if !drift.is_finite() {
+        return Err(OrbitError::InvalidEphemeris {
+            prn: ephemeris.prn,
+            reason: "computed non-finite satellite clock drift",
+        });
+    }
+    Ok(drift)
 }
 
 /// Computes GPS satellite ECEF position [m] and clock bias [s] at signal transmission time `t_tx`.
@@ -307,6 +330,7 @@ pub fn compute_satellite_state(
     let clock_bias_approx_s = satellite_clock_bias(ephemeris, t_tx_approx)?;
     let t_tx = t_rx.add_seconds(-travel_time_s - clock_bias_approx_s)?;
     let clock_bias_s = satellite_clock_bias(ephemeris, t_tx)?;
+    let clock_drift_s_per_s = satellite_clock_drift(ephemeris, t_tx)?;
 
     // 2. Time elapsed since ephemeris reference epoch t_oe.
     // Allow a 1.0 s propagation margin beyond MAX_EPHEMERIS_AGE_S because t_tx is ~0.07 s
@@ -377,11 +401,64 @@ pub fn compute_satellite_state(
         });
     }
 
+    // 11. Analytical ECEF velocity and relativistic clock drift (IS-GPS-200 / Remondi 2004).
+    let one_minus_e_cos_ek = 1.0 - ephemeris.e * cos_ek;
+    if !one_minus_e_cos_ek.is_finite() || one_minus_e_cos_ek <= 0.0 {
+        return Err(OrbitError::InvalidEphemeris {
+            prn: ephemeris.prn,
+            reason: "singular (1 - e * cos(E_k)) in orbital velocity computation",
+        });
+    }
+
+    let ek_dot = mean_motion / one_minus_e_cos_ek;
+    let phi_dot = ek_dot * (1.0 - ephemeris.e * ephemeris.e).sqrt() / one_minus_e_cos_ek;
+
+    let delta_u_dot = 2.0 * phi_dot * (ephemeris.cus * cos_2phi - ephemeris.cuc * sin_2phi);
+    let delta_r_dot = 2.0 * phi_dot * (ephemeris.crs * cos_2phi - ephemeris.crc * sin_2phi);
+    let delta_i_dot = 2.0 * phi_dot * (ephemeris.cis * cos_2phi - ephemeris.cic * sin_2phi);
+
+    let u_dot = phi_dot + delta_u_dot;
+    let r_dot = semi_major_axis * ephemeris.e * sin_ek * ek_dot + delta_r_dot;
+    let i_dot = ephemeris.idot + delta_i_dot;
+    let omega_k_dot = ephemeris.omega_dot - OMEGA_EARTH;
+
+    let x_orbital_dot = r_dot * cos_uk - y_orbital * u_dot;
+    let y_orbital_dot = r_dot * sin_uk + x_orbital * u_dot;
+
+    let vx_ecef = x_orbital_dot * cos_omega_k
+        - y_orbital_dot * cos_ik * sin_omega_k
+        + y_orbital * sin_ik * sin_omega_k * i_dot
+        - y_ecef * omega_k_dot;
+    let vy_ecef = x_orbital_dot * sin_omega_k
+        + y_orbital_dot * cos_ik * cos_omega_k
+        - y_orbital * sin_ik * cos_omega_k * i_dot
+        + x_ecef * omega_k_dot;
+    let vz_ecef = y_orbital_dot * sin_ik + y_orbital * cos_ik * i_dot;
+
+    let vel_ecef = Vec3::new(vx_ecef, vy_ecef, vz_ecef);
+    if !vel_ecef.is_finite() {
+        return Err(OrbitError::InvalidEphemeris {
+            prn: ephemeris.prn,
+            reason: "computed non-finite ECEF velocity",
+        });
+    }
+
+    let relativistic_clock_drift_s_per_s = RELATIVITY_F * ephemeris.e * ephemeris.sqrt_a * cos_ek * ek_dot;
+    if !relativistic_clock_drift_s_per_s.is_finite() {
+        return Err(OrbitError::InvalidEphemeris {
+            prn: ephemeris.prn,
+            reason: "computed non-finite relativistic clock drift",
+        });
+    }
+
     Ok(SatelliteState {
         prn: ephemeris.prn,
         pos_ecef,
+        vel_ecef,
         clock_bias_s,
+        clock_drift_s_per_s,
         relativistic_clock_s,
+        relativistic_clock_drift_s_per_s,
         tgd_s: ephemeris.tgd,
     })
 }

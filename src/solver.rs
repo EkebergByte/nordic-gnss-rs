@@ -251,12 +251,15 @@ pub fn solve_single_point_positioning_with_config(
 
     for (sat, &pr) in satellites.iter().zip(pseudoranges_m.iter()) {
         if !sat.pos_ecef.is_finite()
+            || !sat.vel_ecef.is_finite()
             || !sat.clock_bias_s.is_finite()
+            || !sat.clock_drift_s_per_s.is_finite()
             || !sat.relativistic_clock_s.is_finite()
+            || !sat.relativistic_clock_drift_s_per_s.is_finite()
             || !sat.tgd_s.is_finite()
         {
             return Err(SolverError::InvalidInput {
-                reason: "satellite state contains non-finite position or clock bias",
+                reason: "satellite state contains non-finite position, velocity, or clock terms",
             });
         }
         if !pr.is_finite() || pr <= 0.0 {
