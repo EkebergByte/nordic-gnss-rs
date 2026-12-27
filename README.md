@@ -2,16 +2,16 @@
 
 A deterministic GPS/GNSS positioning engine built from scratch in pure Rust, with zero external crates.
 
-![Rust](https://img.shields.io/badge/Rust-pure%20std-000000?style=flat-square&logo=rust&logoColor=white)
-![Dependencies](https://img.shields.io/badge/Dependencies-0%20crates-10b981?style=flat-square)
-![Version](https://img.shields.io/badge/Version-0.2.0-ff6b2b?style=flat-square)
-![RINEX](https://img.shields.io/badge/RINEX-3.04-ff6b2b?style=flat-square)
-![Standard](https://img.shields.io/badge/Spec-IS--GPS--200-2563eb?style=flat-square)
-![Geodesy](https://img.shields.io/badge/Ellipsoid-WGS84-0f766e?style=flat-square)
-![UiO](https://img.shields.io/badge/University%20of%20Oslo-UiO-b91c1c?style=flat-square)
-![Phase](https://img.shields.io/badge/Phase-2%20%2F%205%20(Physics%20WLS)-10b981?style=flat-square)
-![Tests](https://img.shields.io/badge/Stress%20Tests-19%20passing-10b981?style=flat-square)
-![License](https://img.shields.io/badge/License-MIT-525252?style=flat-square)
+![Rust](assets/badges/rust.svg)
+![Dependencies](assets/badges/dependencies.svg)
+![Version](assets/badges/version.svg)
+![RINEX](assets/badges/rinex.svg)
+![Standard](assets/badges/spec.svg)
+![Geodesy](assets/badges/ellipsoid.svg)
+![UiO](assets/badges/uio.svg)
+![Phase](assets/badges/phase.svg)
+![Tests](assets/badges/tests.svg)
+![License](assets/badges/license.svg)
 
 ---
 

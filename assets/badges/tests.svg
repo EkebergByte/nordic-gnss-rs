@@ -1,0 +1,11 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="154" height="20" role="img" aria-label="Stress Tests: 19 passing">
+  <title>Stress Tests: 19 passing</title>
+  <g shape-rendering="crispEdges">
+    <rect width="80" height="20" fill="#555555"/>
+    <rect x="80" width="74" height="20" fill="#10b981"/>
+  </g>
+  <g fill="#ffffff" text-anchor="middle" font-family="Verdana,Geneva,DejaVu Sans,sans-serif" text-rendering="geometricPrecision" font-size="11">
+    <text x="40" y="14">Stress Tests</text>
+    <text x="117" y="14" font-weight="bold">19 passing</text>
+  </g>
+</svg>
