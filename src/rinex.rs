@@ -34,7 +34,7 @@ impl fmt::Display for RinexError {
             Self::UnsupportedVersion { version } => {
                 write!(
                     f,
-                    "[rinex] unsupported RINEX version {version:.2} (expected 3.x)"
+                    "[rinex] unsupported RINEX version {version:.2} (expected 3.x/4.x obs or 3.x nav)"
                 )
             }
             Self::UnsupportedTimeSystem { system } => {
@@ -147,7 +147,7 @@ pub fn parse_observation_str(content: &str) -> Result<ObservationFile, RinexErro
                     message: "cannot parse RINEX version".to_string(),
                 }
             })?;
-            if !(3.0..4.0).contains(&ver) {
+            if !(3.0..5.0).contains(&ver) {
                 return Err(RinexError::UnsupportedVersion { version: ver });
             }
             version = Some(ver);
