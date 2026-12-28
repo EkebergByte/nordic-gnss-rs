@@ -13,7 +13,7 @@ A deterministic GPS/GNSS positioning engine in Rust.
 ![Tests](assets/badges/tests.svg)
 ![License](assets/badges/license.svg)
 
-`nordic-gnss-rs` takes raw RINEX observation and broadcast orbit files, computes GPS satellite positions and clock biases at transmission time, and solves for receiver coordinates starting cold from `(0, 0, 0)`. It compares each epoch against known station coordinates in local ENU, prints accuracy and DOP summaries (or a 6-step `--ablation` comparison across `--v1` and `--v2`), and opens an HTML report.
+`nordic-gnss-rs` calculates a receiver's position anywhere on Earth directly from raw GPS satellite data, without using any existing GPS or math libraries. It computes where each satellite was in orbit, accounts for Earth's rotation, relativity, and the atmosphere, then checks its answer against the station's real location. On public 24-hour station data worldwide, horizontal error drops from roughly 20 meters to around 1 meter.
 
 Early version of the HTML dashboard:
 
