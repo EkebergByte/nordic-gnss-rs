@@ -130,6 +130,13 @@ impl GpsTime {
             shift: week_shift as f64,
         })?;
 
+        ensures!(
+            norm_tow_seconds < SECONDS_PER_WEEK_I64 as u32
+                && (0.0..1.0).contains(&frac)
+                && !frac.is_sign_negative(),
+            "GpsTime canonical invariant violated: tow_seconds={norm_tow_seconds}, frac={frac}"
+        );
+
         Ok(Self {
             week: norm_week,
             tow_seconds: norm_tow_seconds,
@@ -284,6 +291,12 @@ pub fn wrap_week_diff(dt: f64) -> Result<f64, TimeError> {
     if wrapped == 0.0 {
         wrapped = 0.0;
     }
+
+    ensures!(
+        (-HALF_WEEK_SECONDS..=HALF_WEEK_SECONDS).contains(&wrapped)
+            && (wrapped != 0.0 || !wrapped.is_sign_negative()),
+        "wrap_week_diff out of [-302400, 302400]: {wrapped}"
+    );
 
     Ok(wrapped)
 }

@@ -125,6 +125,11 @@ pub fn ecef_to_geodetic(ecef: Vec3) -> Result<Geodetic, CoordError> {
     }
 
     let p = ecef.x.hypot(ecef.y);
+    if !p.is_finite() {
+        return Err(CoordError::NonFiniteInput {
+            context: "ecef_to_geodetic (overflow in hypot)",
+        });
+    }
 
     // Reject the exact Earth center (0, 0, 0), where geodetic latitude is undefined.
     if p < 1e-10 && ecef.z.abs() < 1e-10 {
@@ -172,6 +177,17 @@ pub fn ecef_to_geodetic(ecef: Vec3) -> Result<Geodetic, CoordError> {
         ecef.z / sin_lat - n * (1.0 - WGS84_E2)
     };
 
+    if !lat_rad.is_finite() || !lon_rad.is_finite() || !height_m.is_finite() {
+        return Err(CoordError::NonFiniteInput {
+            context: "ecef_to_geodetic (overflow in output)",
+        });
+    }
+
+    ensures!(
+        lat_rad.is_finite() && lon_rad.is_finite() && height_m.is_finite(),
+        "ecef_to_geodetic produced non-finite output"
+    );
+
     Ok(Geodetic::new(lat_rad, lon_rad, height_m))
 }
 
@@ -181,11 +197,23 @@ pub fn enu_rotation_matrix(lat_rad: f64, lon_rad: f64) -> [[f64; 3]; 3] {
     let (sin_lat, cos_lat) = lat_rad.sin_cos();
     let (sin_lon, cos_lon) = lon_rad.sin_cos();
 
-    [
+    let r = [
         [-sin_lon, cos_lon, 0.0],
         [-sin_lat * cos_lon, -sin_lat * sin_lon, cos_lat],
         [cos_lat * cos_lon, cos_lat * sin_lon, sin_lat],
-    ]
+    ];
+
+    ensures!(
+        {
+            let det = r[0][0] * (r[1][1] * r[2][2] - r[1][2] * r[2][1])
+                - r[0][1] * (r[1][0] * r[2][2] - r[1][2] * r[2][0])
+                + r[0][2] * (r[1][0] * r[2][1] - r[1][1] * r[2][0]);
+            (det - 1.0).abs() < 1e-12
+        },
+        "R_ENU must be a right-handed SO(3) rotation matrix (det == +1)"
+    );
+
+    r
 }
 
 /// Transforms an ECEF position `ecef` into local ENU coordinates [m] relative to `reference`.
@@ -203,7 +231,15 @@ pub fn ecef_to_enu(ecef: Vec3, reference: &ReferencePoint) -> Result<Enu, CoordE
     let north_m = r[1][0] * d.x + r[1][1] * d.y + r[1][2] * d.z;
     let up_m = r[2][0] * d.x + r[2][1] * d.y + r[2][2] * d.z;
 
-    Ok(Enu::new(east_m, north_m, up_m))
+    let enu = Enu::new(east_m, north_m, up_m);
+    ensures!(
+        (enu.norm_3d() - d.norm()).abs() <= 1e-11 * d.norm().max(1.0),
+        "ecef_to_enu must preserve Euclidean norm: ||d||={}, ||enu||={}",
+        d.norm(),
+        enu.norm_3d()
+    );
+
+    Ok(enu)
 }
 
 /// Transforms a local ENU offset vector [m] relative to `reference` back into ECEF [m]
@@ -226,6 +262,12 @@ pub fn enu_to_ecef(enu: Enu, reference: &ReferencePoint) -> Result<Vec3, CoordEr
             context: "enu_to_ecef",
         });
     }
+
+    ensures!(
+        ((ecef - reference.ecef).norm() - enu.norm_3d()).abs()
+            <= 1e-11 * reference.ecef.norm().max(enu.norm_3d()).max(1.0),
+        "enu_to_ecef must preserve Euclidean offset norm"
+    );
 
     Ok(ecef)
 }
@@ -257,6 +299,13 @@ pub fn compute_az_el(receiver_ecef: Vec3, satellite_ecef: Vec3) -> Result<AzEl, 
     if az_rad >= TAU {
         az_rad = 0.0;
     }
+
+    ensures!(
+        (0.0..TAU).contains(&az_rad)
+            && el_rad >= -std::f64::consts::FRAC_PI_2 - 1e-12
+            && el_rad <= std::f64::consts::FRAC_PI_2 + 1e-12,
+        "compute_az_el out of range: az={az_rad}, el={el_rad}"
+    );
 
     Ok(AzEl::new(az_rad, el_rad))
 }
