@@ -7,6 +7,7 @@ use nordic_gnss::coords::{ecef_to_geodetic, geodetic_to_ecef};
 use nordic_gnss::corrections::{
     apply_sagnac_rotation, ionosphere_free_pseudorange, relativistic_clock_correction,
 };
+use nordic_gnss::doppler::{doppler_to_range_rate_mps, solve_doppler_velocity, DopplerConfig};
 use nordic_gnss::ekf::{Ekf, EkfConfig, EKF_STATE_DIM};
 use nordic_gnss::metrics::rmse;
 use nordic_gnss::orbit::{compute_satellite_state, solve_kepler};
@@ -393,6 +394,12 @@ fn fuzz_bit_level_ieee754_extremes_on_math_core() {
                     assert!(val.is_finite(), "invert_4x4 returned non-finite for bits={bits:#x}");
                 }
             }
+        }
+        if let Ok(rr) = doppler_to_range_rate_mps(x, x) {
+            assert!(rr.is_finite(), "doppler_to_range_rate_mps returned non-finite for bits={bits:#x}");
+        }
+        if let Ok(sol) = solve_doppler_velocity(&[], &[x], v, &DopplerConfig::full()) {
+            assert!(sol.velocity_ecef_mps.is_finite() && sol.clock_drift_mps.is_finite());
         }
     }
 }

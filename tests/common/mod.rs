@@ -3,6 +3,8 @@
 #![allow(dead_code)]
 
 use nordic_gnss::coords::enu_rotation_matrix;
+use nordic_gnss::orbit::GpsEphemeris;
+use nordic_gnss::time::GpsTime;
 use nordic_gnss::types::{Geodetic, SatelliteState, Vec3};
 
 /// Deterministic 256-bit PRNG (`Xoshiro256++`) for reproducible property testing and fuzzing.
@@ -160,4 +162,42 @@ pub fn assert_covariance_axioms(p: &[[f64; 8]; 8], rng: &mut DeterministicRng) {
         }
         assert!(quad >= -psd_tol, "PSD violated: z^T P z = {quad}");
     }
+}
+
+/// Builds a deterministic 12-satellite GPS ephemeris constellation centered on `t0`.
+pub fn synthetic_ephemeris_constellation(t0: GpsTime) -> Vec<GpsEphemeris> {
+    let orbit_angles: [(f64, f64); 12] = [
+        (0.0, 50.0), (60.0, 70.0), (120.0, 60.0), (180.0, 80.0),
+        (240.0, 40.0), (300.0, 65.0), (30.0, 10.0), (90.0, 15.0),
+        (150.0, 120.0), (210.0, 110.0), (270.0, 130.0), (330.0, 95.0),
+    ];
+    orbit_angles
+        .iter()
+        .enumerate()
+        .map(|(idx, &(omega0_deg, m0_deg))| GpsEphemeris {
+            prn: (idx + 1) as u8,
+            satellite_health: 0,
+            toc: t0,
+            af0: 0.0,
+            af1: 1e-11,
+            af2: 0.0,
+            tgd: 0.0,
+            toe: t0,
+            sqrt_a: 5153.795_890_81,
+            e: 0.005,
+            m0: m0_deg.to_radians(),
+            omega: 0.0,
+            omega0: omega0_deg.to_radians(),
+            i0: 55.0_f64.to_radians(),
+            delta_n: 0.0,
+            omega_dot: 0.0,
+            idot: 0.0,
+            cuc: 0.0,
+            cus: 0.0,
+            crc: 0.0,
+            crs: 0.0,
+            cic: 0.0,
+            cis: 0.0,
+        })
+        .collect()
 }
