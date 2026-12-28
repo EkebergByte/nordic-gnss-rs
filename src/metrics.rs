@@ -161,6 +161,14 @@ pub fn compute_dop(q_ecef: [[f64; 4]; 4], receiver_geo: Geodetic) -> Result<Dop,
         });
     }
 
+    ensures!(
+        gdop + 1e-12 >= pdop
+            && pdop + 1e-12 >= hdop
+            && pdop + 1e-12 >= vdop
+            && (hdop.hypot(vdop) - pdop).abs() <= 1e-11 * pdop.max(1.0),
+        "DOP hierarchy/Pythagorean invariant violated: GDOP={gdop}, PDOP={pdop}, HDOP={hdop}, VDOP={vdop}"
+    );
+
     Ok(Dop {
         gdop,
         pdop,
@@ -199,7 +207,12 @@ pub fn rmse(values: &[f64]) -> Result<f64, MetricsError> {
         })
         .sum();
 
-    Ok(max_abs * (sum_scaled_sq / (values.len() as f64)).sqrt())
+    let result = max_abs * (sum_scaled_sq / (values.len() as f64)).sqrt();
+    ensures!(
+        result.is_finite() && result >= 0.0,
+        "rmse must be finite and non-negative: {result}"
+    );
+    Ok(result)
 }
 
 /// Computes the `p`-th percentile (`p` in `[0.0, 100.0]`) using R-7 linear interpolation

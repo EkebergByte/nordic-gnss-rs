@@ -1,10 +1,4 @@
-//! Single Point Positioning (SPP) Gauss-Newton OLS/WLS solver in ECEF.
-//!
-//! Solves the nonlinear GPS pseudorange system for 4 unknowns `(x_r, y_r, z_r, c * δt_r)`
-//! using iterative Gauss-Newton least squares with an explicit 4×4 Gauss-Jordan inverter
-//! (partial pivoting), optional elevation-mask filtering, and Phase 2 physical models
-//! (Sagnac rotation, Einstein relativity, Saastamoinen troposphere, L1/L2 Ionosphere-Free,
-//! and elevation-dependent WLS weights).
+//! Single Point Positioning Gauss-Newton OLS/WLS solver in ECEF.
 
 use std::error::Error;
 use std::fmt;
@@ -77,7 +71,7 @@ impl fmt::Display for SolverError {
 
 impl Error for SolverError {}
 
-/// Configuration for Single Point Positioning (Phase 1 bare SPP through Phase 2 full physics WLS).
+/// Solver configuration for single-epoch SPP/WLS estimation.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct SolverConfig {
     /// Initial receiver ECEF guess [m]. Defaults to Earth center `(0, 0, 0)`.
@@ -97,7 +91,7 @@ pub struct SolverConfig {
 }
 
 impl SolverConfig {
-    /// Phase 1 baseline: bare GPS L1 code SPP with all Phase 2 physics models disabled.
+    /// Bare GPS L1 code SPP with physical models disabled.
     pub fn phase1_bare() -> Self {
         Self {
             initial_position_ecef: Vec3::zero(),
@@ -110,8 +104,7 @@ impl SolverConfig {
         }
     }
 
-    /// Phase 2 full physics: Sagnac + Einstein relativity + Saastamoinen troposphere +
-    /// L1/L2 Ionosphere-Free + elevation-dependent WLS weighting.
+    /// Full physics WLS with Sagnac, relativity, troposphere, L1/L2 IF, and elevation weights.
     pub fn phase2_full() -> Self {
         Self {
             initial_position_ecef: Vec3::zero(),
@@ -205,10 +198,34 @@ pub fn invert_4x4(matrix: [[f64; 4]; 4]) -> Result<[[f64; 4]; 4], SolverError> {
         }
     }
 
+    ensures!(
+        {
+            let mut norm_a = 0.0_f64;
+            let mut norm_inv = 0.0_f64;
+            for r in 0..4 {
+                for c in 0..4 {
+                    norm_a = norm_a.max(matrix[r][c].abs());
+                    norm_inv = norm_inv.max(inverse[r][c].abs());
+                }
+            }
+            let tol = 1e-10 * (norm_a * norm_inv).max(1.0);
+            let mut max_err = 0.0_f64;
+            for r in 0..4 {
+                for c in 0..4 {
+                    let prod: f64 = (0..4).map(|k| matrix[r][k] * inverse[k][c]).sum();
+                    let expected = if r == c { 1.0 } else { 0.0 };
+                    max_err = max_err.max((prod - expected).abs());
+                }
+            }
+            max_err <= tol
+        },
+        "invert_4x4 failed backward-stability check ||A * A^-1 - I||_inf"
+    );
+
     Ok(inverse)
 }
 
-/// Phase 1 bare SPP entry point (preserved for full backward compatibility).
+/// Solves bare GPS L1 SPP with default baseline configuration.
 pub fn solve_single_point_positioning(
     satellites: &[SatelliteState],
     pseudoranges_m: &[f64],
@@ -450,6 +467,13 @@ pub fn solve_single_point_positioning_with_config(
                 let corrected_pr = pr + SPEED_OF_LIGHT * sat_clock_s - tropo_delay_m;
                 residuals_m.push(corrected_pr - (geometric_range + clock_bias_m));
             }
+
+            ensures!(
+                residuals_m.len() == satellites.len()
+                    && (0..4).all(|r| (0..4).all(|c| (q_ecef[r][c] - q_ecef[c][r]).abs()
+                        <= 1e-9 * q_ecef[r][c].abs().max(1.0))),
+                "EpochSolution postcondition violated (residual count or Q_ECEF symmetry)"
+            );
 
             return Ok(EpochSolution {
                 pos_ecef: receiver_pos,
