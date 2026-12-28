@@ -1,8 +1,8 @@
-# Math: Phase 1
+# Phase 1 math
 
 Bare GPS L1 Single Point Positioning (SPP). Computes single-epoch receiver positions from raw GPS L1 pseudoranges using geometry and broadcast orbital mechanics. Without Earth rotation, relativity, troposphere, and ionosphere corrections, positioning errors typically remain around 20 to 35 meters.
 
-## Methods & Theory Used
+## Methods
 
 - Transcendental Kepler equation solved via quadratically convergent Newton-Raphson iteration
 - 2nd-order Taylor polynomial satellite clock model (`af0`, `af1`, `af2`) and group delay differential (`T_GD`)
@@ -16,7 +16,7 @@ Bare GPS L1 Single Point Positioning (SPP). Computes single-epoch receiver posit
 
 ## Equations
 
-### 1. Satellite Orbits & Clock
+### Satellite orbits and clock
 
 Signal transmission time $t_{tx}$ is recovered by subtracting light travel time and the polynomial clock model:
 
@@ -36,7 +36,7 @@ True anomaly $\nu_k$ is combined with harmonic perturbations $(\delta u_k, \delt
 \nu_k = \mathrm{atan2}\left(\sqrt{1 - e^2}\sin E_k,\; \cos E_k - e\right), \qquad \Omega_k = \Omega_0 + (\dot{\Omega} - \dot{\Omega}_e) t_k - \dot{\Omega}_e t_{oe}
 ```
 
-### 2. Nonlinear Gauss-Newton Least Squares
+### Gauss-Newton least squares
 
 For $m \ge 4$ satellites, we estimate $\mathbf{x} = [x_r, y_r, z_r, c\,\delta t_r]^T \in \mathbb{R}^4$ by linearizing around the current iterate via the Jacobian matrix $H$:
 
@@ -56,7 +56,7 @@ Viewing $H : \mathbb{R}^4 \to \mathbb{R}^m$ as a linear map between finite-dimen
 
 solved via `4x4` Gauss-Jordan elimination with partial pivoting until $\lVert \Delta\mathbf{x} \rVert_2 < 10^{-4}\ \mathrm{m}$ ($H^T \mathbf{r}_{\mathrm{post}} = \mathbf{0}$ at convergence).
 
-### 3. WGS84 Geodesy, ENU & DOP
+### WGS84, ENU, and DOP
 
 ECEF coordinates convert to WGS84 $(\varphi, \lambda, h)$ via pole-safe fixed-point iteration:
 
