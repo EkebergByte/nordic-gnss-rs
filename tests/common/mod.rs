@@ -115,3 +115,49 @@ pub fn satellite_at_az_el(
         tgd_s: 0.0,
     }
 }
+
+/// Checks finiteness, symmetry, Cauchy-Schwarz bounds, and PSD quadratic form on an 8x8 covariance.
+pub fn assert_covariance_axioms(p: &[[f64; 8]; 8], rng: &mut DeterministicRng) {
+    let mut scale = 1.0_f64;
+    for r in 0..8 {
+        assert!(p[r][r].is_finite() && p[r][r] >= 0.0, "diag[{r}]={}", p[r][r]);
+        scale = scale.max(p[r][r]);
+        for c in 0..8 {
+            assert!(p[r][c].is_finite(), "P[{r}][{c}] non-finite");
+            let sym_tol = 1e-10 * p[r][c].abs().max(p[c][r].abs()).max(1.0);
+            assert!(
+                (p[r][c] - p[c][r]).abs() <= sym_tol,
+                "symmetry violated at ({r},{c}): {} vs {}",
+                p[r][c],
+                p[c][r]
+            );
+        }
+    }
+
+    for r in 0..8 {
+        for c in (r + 1)..8 {
+            let bound = (p[r][r] * p[c][c]).sqrt();
+            let cs_tol = 1e-9 * scale;
+            assert!(
+                p[r][c].abs() <= bound + cs_tol,
+                "Cauchy-Schwarz violated at ({r},{c}): |{}| > {bound}",
+                p[r][c]
+            );
+        }
+    }
+
+    let psd_tol = 1e-9 * scale;
+    for _ in 0..32 {
+        let mut z = [0.0_f64; 8];
+        for item in &mut z {
+            *item = rng.next_range_f64(-1.0, 1.0);
+        }
+        let mut quad = 0.0_f64;
+        for r in 0..8 {
+            for c in 0..8 {
+                quad += z[r] * p[r][c] * z[c];
+            }
+        }
+        assert!(quad >= -psd_tol, "PSD violated: z^T P z = {quad}");
+    }
+}

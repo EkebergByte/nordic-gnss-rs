@@ -4,7 +4,7 @@ mod common;
 
 use std::f64::consts::{FRAC_PI_2, PI, TAU};
 
-use common::{satellite_at_az_el, DeterministicRng};
+use common::{assert_covariance_axioms, satellite_at_az_el, DeterministicRng};
 use nordic_gnss::constants::{
     GPS_L1_FREQ_HZ, GPS_L1_WAVELENGTH_M, GPS_L2_FREQ_HZ, HALF_WEEK_SECONDS, MAX_EPHEMERIS_AGE_S,
     MU_GPS, OMEGA_EARTH, SECONDS_PER_WEEK, SPEED_OF_LIGHT,
@@ -758,4 +758,164 @@ fn invariant_ekf_synthetic_trajectories() {
     }
     assert!(ekf_cruise.covariance()[0][0] < p_after_outage);
     assert!(ekf_cruise.position_ecef_m().distance(recovered_pos + cruise_vel.scale(10.0)) < 0.25);
+}
+
+#[test]
+fn invariant_ekf_algebraic_axioms() {
+    let mut rng = DeterministicRng::from_seed(0xA410_0001_2026_1228);
+    let rx_ecef = geodetic_to_ecef(Geodetic::from_degrees(59.9139, 10.7522, 50.0)).unwrap();
+    let t0 = GpsTime::from_parts(2450, 10_000, 0.0).unwrap();
+
+    for _ in 0..250 {
+        let cfg = EkfConfig {
+            accel_psd_m2_per_s3: rng.next_range_f64(0.0, 2.0),
+            clock_bias_psd_m2_per_s: rng.next_range_f64(0.0, 1.0),
+            clock_drift_psd_m2_per_s3: rng.next_range_f64(0.0, 0.5),
+            ..EkfConfig::dynamic()
+        };
+        let init_vel = Vec3::new(
+            rng.next_range_f64(-20.0, 20.0),
+            rng.next_range_f64(-20.0, 20.0),
+            rng.next_range_f64(-10.0, 10.0),
+        );
+        let init_b = rng.next_range_f64(-100.0, 100.0);
+        let init_d = rng.next_range_f64(-5.0, 5.0);
+
+        // Axiom 1: Chapman-Kolmogorov semigroup predict(dt1) ; predict(dt2) == predict(dt1 + dt2).
+        let dt1 = rng.next_range_f64(0.0, 60.0);
+        let dt2 = rng.next_range_f64(0.0, 60.0);
+        let mut two_step = Ekf::new(rx_ecef, init_vel, init_b, init_d, t0, cfg).unwrap();
+        let t1 = t0.add_seconds(dt1).unwrap();
+        let t2 = t1.add_seconds(dt2).unwrap();
+        two_step.predict_to(t1).unwrap();
+        two_step.predict_to(t2).unwrap();
+
+        let mut one_step = Ekf::new(rx_ecef, init_vel, init_b, init_d, t0, cfg).unwrap();
+        one_step.predict_to(t2).unwrap();
+
+        for i in 0..EKF_STATE_DIM {
+            let x_tol = 1e-9 * one_step.state()[i].abs().max(1.0);
+            assert!((two_step.state()[i] - one_step.state()[i]).abs() <= x_tol);
+            for j in 0..EKF_STATE_DIM {
+                let p_tol = 1e-9 * one_step.covariance()[i][j].abs().max(1.0);
+                assert!(
+                    (two_step.covariance()[i][j] - one_step.covariance()[i][j]).abs() <= p_tol
+                );
+            }
+        }
+        assert_covariance_axioms(one_step.covariance(), &mut rng);
+
+        // Generate two random linear measurement rows.
+        let mut h1 = [0.0_f64; EKF_STATE_DIM];
+        let mut h2 = [0.0_f64; EKF_STATE_DIM];
+        for i in 0..EKF_STATE_DIM {
+            h1[i] = rng.next_range_f64(-1.0, 1.0);
+            h2[i] = rng.next_range_f64(-1.0, 1.0);
+        }
+        let z1 = rng.next_range_f64(-20.0, 20.0);
+        let z2 = rng.next_range_f64(-20.0, 20.0);
+        let r1 = 10.0_f64.powf(rng.next_range_f64(-2.0, 2.0));
+        let r2 = 10.0_f64.powf(rng.next_range_f64(-2.0, 2.0));
+
+        // Linear update with true measurement z - h * x computed from current state.
+        let p_before = *one_step.covariance();
+        let x_before = *one_step.state();
+
+        // Axiom 2: Loewner order P_after <= P_before.
+        let mut updated = one_step.clone();
+        updated.update_scalar(h1, z1, r1).unwrap();
+        let p_after = *updated.covariance();
+        assert_covariance_axioms(&p_after, &mut rng);
+        for _ in 0..16 {
+            let mut v = [0.0_f64; EKF_STATE_DIM];
+            for item in &mut v {
+                *item = rng.next_range_f64(-1.0, 1.0);
+            }
+            let mut diff_quad = 0.0_f64;
+            let mut scale = 1.0_f64;
+            for r in 0..EKF_STATE_DIM {
+                scale = scale.max(p_before[r][r]);
+                for c in 0..EKF_STATE_DIM {
+                    diff_quad += v[r] * (p_before[r][c] - p_after[r][c]) * v[c];
+                }
+            }
+            assert!(diff_quad >= -1e-9 * scale, "Loewner violated: {diff_quad}");
+        }
+
+        // Axiom 3: Commutativity of sequential linear updates for fixed observation vectors.
+        let abs_z1: f64 = (0..EKF_STATE_DIM).map(|i| h1[i] * x_before[i]).sum::<f64>() + z1;
+        let abs_z2: f64 = (0..EKF_STATE_DIM).map(|i| h2[i] * x_before[i]).sum::<f64>() + z2;
+
+        let mut ab = one_step.clone();
+        let v1_ab = abs_z1 - (0..EKF_STATE_DIM).map(|i| h1[i] * ab.state()[i]).sum::<f64>();
+        ab.update_scalar(h1, v1_ab, r1).unwrap();
+        let v2_ab = abs_z2 - (0..EKF_STATE_DIM).map(|i| h2[i] * ab.state()[i]).sum::<f64>();
+        ab.update_scalar(h2, v2_ab, r2).unwrap();
+
+        let mut ba = one_step.clone();
+        let v2_ba = abs_z2 - (0..EKF_STATE_DIM).map(|i| h2[i] * ba.state()[i]).sum::<f64>();
+        ba.update_scalar(h2, v2_ba, r2).unwrap();
+        let v1_ba = abs_z1 - (0..EKF_STATE_DIM).map(|i| h1[i] * ba.state()[i]).sum::<f64>();
+        ba.update_scalar(h1, v1_ba, r1).unwrap();
+
+        for i in 0..EKF_STATE_DIM {
+            let x_tol = 1e-8 * ab.state()[i].abs().max(1.0);
+            assert!((ab.state()[i] - ba.state()[i]).abs() <= x_tol);
+            for j in 0..EKF_STATE_DIM {
+                let p_tol = 1e-8 * ab.covariance()[i][j].abs().max(1.0);
+                assert!((ab.covariance()[i][j] - ba.covariance()[i][j]).abs() <= p_tol);
+            }
+        }
+
+        // Axiom 4: Joseph form equals standard P - K h^T P on well-conditioned covariance.
+        let mut ph = [0.0_f64; EKF_STATE_DIM];
+        for r in 0..EKF_STATE_DIM {
+            for c in 0..EKF_STATE_DIM {
+                ph[r] += p_before[r][c] * h1[c];
+            }
+        }
+        let s = r1 + (0..EKF_STATE_DIM).map(|i| h1[i] * ph[i]).sum::<f64>();
+        for r in 0..EKF_STATE_DIM {
+            let kr = ph[r] / s;
+            for c in 0..EKF_STATE_DIM {
+                let std_entry = p_before[r][c] - kr * ph[c];
+                let tol = 1e-8 * p_before[r][r].max(p_before[c][c]).max(1.0);
+                assert!((p_after[r][c] - std_entry).abs() <= tol);
+            }
+        }
+
+        // Axiom 5: Zero innovation leaves state fixed while reducing covariance.
+        let mut zero_innov = one_step.clone();
+        zero_innov.update_scalar(h1, 0.0, r1).unwrap();
+        for i in 0..EKF_STATE_DIM {
+            assert_eq!(zero_innov.state()[i], x_before[i]);
+        }
+
+        // Axiom 6: Infinite measurement variance leaves state and covariance unchanged.
+        let mut inf_noise = one_step.clone();
+        inf_noise.update_scalar(h1, z1, 1e24).unwrap();
+        for i in 0..EKF_STATE_DIM {
+            assert!((inf_noise.state()[i] - x_before[i]).abs() < 1e-10 * x_before[i].abs().max(1.0));
+            for j in 0..EKF_STATE_DIM {
+                let p_scale = p_before[i][i].max(p_before[j][j]).max(1.0);
+                assert!(
+                    (inf_noise.covariance()[i][j] - p_before[i][j]).abs() < 1e-10 * p_scale
+                );
+            }
+        }
+
+        // Axiom 7: Scale invariance (alpha * h, alpha * z, alpha^2 * r) yields identical posterior.
+        let alpha = 10.0_f64.powf(rng.next_range_f64(-2.0, 2.0));
+        let h_scaled = h1.map(|v| v * alpha);
+        let mut scaled = one_step.clone();
+        scaled.update_scalar(h_scaled, z1 * alpha, r1 * alpha * alpha).unwrap();
+        for i in 0..EKF_STATE_DIM {
+            let x_tol = 1e-8 * updated.state()[i].abs().max(1.0);
+            assert!((scaled.state()[i] - updated.state()[i]).abs() <= x_tol);
+            for j in 0..EKF_STATE_DIM {
+                let p_tol = 1e-8 * updated.covariance()[i][j].abs().max(1.0);
+                assert!((scaled.covariance()[i][j] - updated.covariance()[i][j]).abs() <= p_tol);
+            }
+        }
+    }
 }
