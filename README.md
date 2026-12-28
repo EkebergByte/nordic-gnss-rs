@@ -53,6 +53,7 @@ cargo run --release -- CAS1 --ablation  # Casey Station, Antarctica
 ## Docs
 
 - [How to Download or Create Test Data](docs/how-to-get-test-data.md)
+- [Testing Architecture](docs/testing.md)
 - [Math: Phase 1](docs/math-phase-1.md)
 - [Math: Phase 2](docs/math-phase-2.md)
 
