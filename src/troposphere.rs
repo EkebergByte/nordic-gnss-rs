@@ -1,8 +1,4 @@
-//! Tropospheric delay modeling (Saastamoinen + Black-Eisner mapping) and elevation WLS weights.
-//!
-//! Computes slant tropospheric delay [m] from receiver WGS84 position and satellite elevation
-//! using the International Standard Atmosphere (ISA), and elevation-dependent weights
-//! `w(el) = sin^2(el)` for Weighted Least Squares (WLS) positioning.
+//! Saastamoinen tropospheric delay model, Black-Eisner mapping, and elevation WLS weights.
 
 use std::error::Error;
 use std::f64::consts::FRAC_PI_2;
@@ -146,6 +142,11 @@ pub fn saastamoinen_delay(
         });
     }
 
+    ensures!(
+        delay_m.is_finite() && delay_m >= 0.0,
+        "saastamoinen_delay must be finite and non-negative: {delay_m}"
+    );
+
     Ok(delay_m)
 }
 
@@ -167,5 +168,10 @@ pub fn elevation_weight(elevation_rad: f64) -> Result<f64, TroposphereError> {
     }
 
     let sin_el = elevation_rad.clamp(0.0, FRAC_PI_2).sin();
-    Ok((sin_el * sin_el).max(MIN_ELEVATION_WEIGHT))
+    let weight = (sin_el * sin_el).max(MIN_ELEVATION_WEIGHT);
+    ensures!(
+        weight.is_finite() && (MIN_ELEVATION_WEIGHT..=1.0).contains(&weight),
+        "elevation_weight out of bounds: {weight}"
+    );
+    Ok(weight)
 }

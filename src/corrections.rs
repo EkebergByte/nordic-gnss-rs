@@ -1,7 +1,5 @@
-//! Phase 2 physical corrections for GPS positioning:
-//! - Sagnac Earth-rotation correction during signal flight time (`apply_sagnac_rotation`)
-//! - Einstein relativistic eccentricity clock correction (`relativistic_clock_correction`)
-//! - Dual-frequency L1/L2 Ionosphere-Free linear combination (`ionosphere_free_pseudorange`)
+//! Physical corrections for GPS positioning: Sagnac rotation, relativistic clock
+//! eccentricity, and dual-frequency L1/L2 Ionosphere-Free combination.
 
 use std::error::Error;
 use std::fmt;
@@ -86,6 +84,13 @@ pub fn apply_sagnac_rotation(
         });
     }
 
+    ensures!(
+        rotated.z == satellite_ecef.z
+            && (rotated.norm() - satellite_ecef.norm()).abs()
+                <= 1e-11 * satellite_ecef.norm().max(1.0),
+        "Sagnac R_z rotation must preserve Z and Euclidean norm"
+    );
+
     Ok(rotated)
 }
 
@@ -158,6 +163,11 @@ pub fn ionosphere_free_pseudorange(
     if !p_if.is_finite() || p_if <= 0.0 {
         return Err(CorrectionError::NonPositiveIonosphereFreeResult { p_if_m: p_if });
     }
+
+    ensures!(
+        p_if.is_finite() && p_if > 0.0,
+        "ionosphere_free_pseudorange must be finite and strictly positive"
+    );
 
     Ok(p_if)
 }

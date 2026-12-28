@@ -1,7 +1,4 @@
-//! GPS broadcast ephemeris orbit computation (Kepler's equation via Newton-Raphson, IS-GPS-200).
-//!
-//! Implements the exact GPS broadcast ephemeris algorithm from IS-GPS-200 Table 20-IV
-//! for Phase 1 (bare GPS L1 SPP, without the Phase 2 relativistic clock correction).
+//! GPS broadcast ephemeris orbit and velocity computation per IS-GPS-200.
 
 use std::error::Error;
 use std::f64::consts::{PI, TAU};
@@ -261,6 +258,11 @@ pub fn solve_kepler(m_k: f64, eccentricity: f64) -> Result<f64, OrbitError> {
         last_delta = delta.abs();
 
         if last_delta < KEPLER_TOLERANCE_RAD {
+            ensures!(
+                (eccentric_anomaly - eccentricity * eccentric_anomaly.sin() - m_wrapped).abs()
+                    < 1e-10,
+                "Kepler residual violated after convergence"
+            );
             return Ok(eccentric_anomaly);
         }
     }
@@ -272,10 +274,7 @@ pub fn solve_kepler(m_k: f64, eccentricity: f64) -> Result<f64, OrbitError> {
     })
 }
 
-/// Computes the Phase 1 polynomial satellite clock bias `δt^s(t) = a_f0 + a_f1*dt + a_f2*dt^2` [s].
-///
-/// Note: The Einstein relativistic eccentricity term `Δt_r = F * e * sqrt(A) * sin(E_k)` is
-/// intentionally omitted in Phase 1 and added in Phase 2 for the ablation study.
+/// Computes polynomial satellite clock bias `a_f0 + a_f1*dt + a_f2*dt^2` [s].
 pub fn satellite_clock_bias(ephemeris: &GpsEphemeris, t: GpsTime) -> Result<f64, OrbitError> {
     ephemeris.validate()?;
     let dt = t.diff_seconds(ephemeris.toc);
@@ -354,7 +353,7 @@ pub fn compute_satellite_state(
     let e_k = solve_kepler(m_k, ephemeris.e)?;
     let (sin_ek, cos_ek) = e_k.sin_cos();
 
-    // Einstein relativistic eccentricity clock term Δt_rel (kept separate for Phase 1/2 ablation).
+    // Relativistic eccentricity clock term Δt_rel.
     let relativistic_clock_s =
         relativistic_clock_correction(ephemeris.e, ephemeris.sqrt_a, e_k)?;
 
@@ -451,6 +450,17 @@ pub fn compute_satellite_state(
         });
     }
 
+    ensures!(
+        pos_ecef.norm() > 0.0
+            && vel_ecef.is_finite()
+            && clock_bias_s.is_finite()
+            && clock_drift_s_per_s.is_finite()
+            && relativistic_clock_s.is_finite()
+            && relativistic_clock_drift_s_per_s.is_finite(),
+        "SatelliteState postcondition violated for PRN {}",
+        ephemeris.prn
+    );
+
     Ok(SatelliteState {
         prn: ephemeris.prn,
         pos_ecef,
@@ -463,13 +473,10 @@ pub fn compute_satellite_state(
     })
 }
 
-/// Selects the closest ephemeris in time (`|t - t_oe| <= 7200 s`) for a GPS PRN and
-/// validates it.
+/// Selects the closest ephemeris within `7200 s` for a GPS PRN and validates it.
 ///
-/// Integrity safeguard: the closest-in-time ephemeris is selected before checking
-/// health or parameter validity. If the most current broadcast ephemeris flags the
-/// satellite as unhealthy (`satellite_health != 0`) or invalid, this function returns
-/// `None` rather than silently falling back to an older healthy ephemeris.
+/// Returns `None` if the closest ephemeris is unhealthy or invalid, without falling
+/// back to an older record.
 pub fn select_ephemeris<'a>(
     ephemerides: &'a [GpsEphemeris],
     prn: u8,
