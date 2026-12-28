@@ -21,6 +21,7 @@ use nordic_gnss::doppler::{
     doppler_to_range_rate_mps, solve_doppler_velocity, solve_epoch_velocity, DopplerConfig,
     DopplerError,
 };
+use nordic_gnss::ekf::{Ekf, EkfConfig, EkfError, EKF_STATE_DIM};
 use nordic_gnss::metrics::{
     compute_dop, compute_validation_report, percentile, rmse, write_epochs_csv, EpochRecord,
     MetricsError,
@@ -1526,4 +1527,243 @@ fn regression_doppler_solve_epoch_velocity_filters_missing_and_low_el() {
     assert_eq!(sol.satellites_used, high_count);
     assert!(sol.velocity_ecef_mps.distance(true_vel) < 1e-8);
     assert!((sol.clock_drift_mps - true_clk_drift_mps).abs() < 1e-8);
+}
+
+#[test]
+fn regression_ekf_config_validation() {
+    assert!(EkfConfig::static_receiver().validate().is_ok());
+    assert!(EkfConfig::dynamic().validate().is_ok());
+    assert_eq!(EkfConfig::static_receiver().accel_psd_m2_per_s3, 0.0);
+    assert!(EkfConfig::dynamic().accel_psd_m2_per_s3 > 0.0);
+
+    let bad_configs = [
+        EkfConfig { elevation_mask_deg: -0.1, ..EkfConfig::static_receiver() },
+        EkfConfig { elevation_mask_deg: 90.0, ..EkfConfig::static_receiver() },
+        EkfConfig { elevation_mask_deg: f64::NAN, ..EkfConfig::static_receiver() },
+        EkfConfig { accel_psd_m2_per_s3: -1e-6, ..EkfConfig::static_receiver() },
+        EkfConfig { clock_bias_psd_m2_per_s: f64::INFINITY, ..EkfConfig::static_receiver() },
+        EkfConfig { clock_drift_psd_m2_per_s3: -0.01, ..EkfConfig::static_receiver() },
+        EkfConfig { pseudorange_sigma_m: 0.0, ..EkfConfig::static_receiver() },
+        EkfConfig { doppler_sigma_mps: -0.1, ..EkfConfig::static_receiver() },
+        EkfConfig { init_pos_sigma_m: 0.0, ..EkfConfig::static_receiver() },
+        EkfConfig { init_vel_sigma_mps: f64::NAN, ..EkfConfig::static_receiver() },
+        EkfConfig { init_clock_bias_sigma_m: -1.0, ..EkfConfig::static_receiver() },
+        EkfConfig { init_clock_drift_sigma_mps: 0.0, ..EkfConfig::static_receiver() },
+    ];
+    for cfg in bad_configs {
+        assert!(matches!(cfg.validate(), Err(EkfError::InvalidConfig { .. })));
+    }
+}
+
+#[test]
+fn regression_ekf_negative_dt_and_week_rollover() {
+    let rx_ecef = geodetic_to_ecef(Geodetic::from_degrees(59.9139, 10.7522, 50.0)).unwrap();
+    let t0 = GpsTime::from_parts(2450, 604_790, 0.0).unwrap();
+    let mut ekf = Ekf::new(
+        rx_ecef,
+        Vec3::new(1.0, -2.0, 0.5),
+        10.0,
+        0.2,
+        t0,
+        EkfConfig::dynamic(),
+    )
+    .unwrap();
+
+    let snapshot = ekf.clone();
+    let earlier = t0.add_seconds(-0.5).unwrap();
+    assert!(matches!(
+        ekf.predict_to(earlier),
+        Err(EkfError::NegativeTimeStep { .. })
+    ));
+    assert_eq!(ekf, snapshot);
+
+    let next_week = GpsTime::from_parts(2451, 5, 0.0).unwrap();
+    let dt = ekf.predict_to(next_week).unwrap();
+    assert!((dt - 15.0).abs() < 1e-12);
+    assert!(ekf.position_ecef_m().distance(rx_ecef + Vec3::new(15.0, -30.0, 7.5)) < 1e-9);
+    assert!((ekf.state()[6] - 13.0).abs() < 1e-9);
+}
+
+#[test]
+fn regression_ekf_zero_dt_is_noop() {
+    let rx_ecef = geodetic_to_ecef(Geodetic::from_degrees(59.9139, 10.7522, 50.0)).unwrap();
+    let t0 = GpsTime::from_parts(2450, 1000, 0.0).unwrap();
+    let mut ekf = Ekf::new(
+        rx_ecef,
+        Vec3::new(3.0, 4.0, 5.0),
+        -12.0,
+        0.5,
+        t0,
+        EkfConfig::dynamic(),
+    )
+    .unwrap();
+    let before = ekf.clone();
+    let dt = ekf.predict_to(t0).unwrap();
+    assert_eq!(dt, 0.0);
+    assert_eq!(ekf, before);
+}
+
+#[test]
+fn regression_ekf_transactional_rollback_on_failed_epoch() {
+    let rx_ecef = geodetic_to_ecef(Geodetic::from_degrees(59.9139, 10.7522, 50.0)).unwrap();
+    let t0 = GpsTime::from_parts(2450, 1000, 0.0).unwrap();
+    let t1 = t0.add_seconds(1.0).unwrap();
+    let mut ekf = Ekf::new(
+        rx_ecef,
+        Vec3::new(1.0, 0.0, 0.0),
+        0.0,
+        0.0,
+        t0,
+        EkfConfig::dynamic(),
+    )
+    .unwrap();
+    let before = ekf.clone();
+
+    let empty_epoch = ObservationEpoch {
+        time: t1,
+        epoch_flag: 0,
+        observations: vec![],
+    };
+    assert!(matches!(
+        ekf.step(&empty_epoch, &[]),
+        Err(EkfError::NoUsableMeasurements { .. })
+    ));
+    assert_eq!(ekf, before);
+}
+
+fn test_ekf_constellation(t0: GpsTime) -> Vec<GpsEphemeris> {
+    let orbit_angles: [(f64, f64); 12] = [
+        (0.0, 50.0), (60.0, 70.0), (120.0, 60.0), (180.0, 80.0),
+        (240.0, 40.0), (300.0, 65.0), (30.0, 10.0), (90.0, 15.0),
+        (150.0, 120.0), (210.0, 110.0), (270.0, 130.0), (330.0, 95.0),
+    ];
+    orbit_angles
+        .iter()
+        .enumerate()
+        .map(|(idx, &(omega0_deg, m0_deg))| GpsEphemeris {
+            prn: (idx + 1) as u8,
+            satellite_health: 0,
+            toc: t0,
+            af0: 0.0,
+            af1: 1e-11,
+            af2: 0.0,
+            tgd: 0.0,
+            toe: t0,
+            sqrt_a: 5153.795_890_81,
+            e: 0.005,
+            m0: m0_deg.to_radians(),
+            omega: 0.0,
+            omega0: omega0_deg.to_radians(),
+            i0: 55.0_f64.to_radians(),
+            delta_n: 0.0,
+            omega_dot: 0.0,
+            idot: 0.0,
+            cuc: 0.0,
+            cus: 0.0,
+            crc: 0.0,
+            crs: 0.0,
+            cic: 0.0,
+            cis: 0.0,
+        })
+        .collect()
+}
+
+#[test]
+fn regression_ekf_missing_d1c_and_missing_l2() {
+    let oslo_geo = Geodetic::from_degrees(59.9139, 10.7522, 50.0);
+    let oslo_ecef = geodetic_to_ecef(oslo_geo).unwrap();
+    let t0 = GpsTime::from_parts(2450, 10_000, 0.0).unwrap();
+    let ephemerides = test_ekf_constellation(t0);
+    let mut observations = Vec::new();
+
+    for eph in &ephemerides {
+        let Ok(sat) = compute_satellite_state(eph, t0, 22_000_000.0) else {
+            continue;
+        };
+        let look = compute_az_el(oslo_ecef, sat.pos_ecef).unwrap();
+        if look.el_deg() < 15.0 {
+            continue;
+        }
+        let pr = sat.pos_ecef.distance(oslo_ecef) - SPEED_OF_LIGHT * (sat.clock_bias_s - sat.tgd_s);
+        observations.push(SatelliteObservation {
+            prn: eph.prn,
+            pseudorange_c1c_m: pr,
+            pseudorange_l2_m: None,
+            doppler_d1c_hz: None,
+            snr_s1c_dbhz: None,
+        });
+    }
+    assert!(observations.len() >= 4);
+
+    let cfg = EkfConfig {
+        use_sagnac: false,
+        use_relativity: false,
+        use_troposphere: false,
+        ..EkfConfig::static_receiver()
+    };
+    let mut ekf = Ekf::new(oslo_ecef, Vec3::zero(), 0.0, 0.0, t0, cfg).unwrap();
+    let epoch = ObservationEpoch {
+        time: t0.add_seconds(1.0).unwrap(),
+        epoch_flag: 0,
+        observations,
+    };
+    let out = ekf.step(&epoch, &ephemerides).unwrap();
+    assert!(out.pseudoranges_used >= 4);
+    assert_eq!(out.dopplers_used, 0);
+    assert_eq!(out.covariance.len(), EKF_STATE_DIM);
+}
+
+#[test]
+fn regression_ekf_from_spp_and_doppler() {
+    let oslo_geo = Geodetic::from_degrees(59.9139, 10.7522, 50.0);
+    let oslo_ecef = geodetic_to_ecef(oslo_geo).unwrap();
+    let true_vel = Vec3::new(1.5, -2.5, 0.4);
+    let true_bias_m = 42.0;
+    let true_drift_mps = -0.35;
+    let t0 = GpsTime::from_parts(2450, 10_000, 0.0).unwrap();
+    let ephemerides = test_ekf_constellation(t0);
+    let mut observations = Vec::new();
+
+    for eph in &ephemerides {
+        let Ok(sat) = compute_satellite_state(eph, t0, 22_000_000.0) else {
+            continue;
+        };
+        let look = compute_az_el(oslo_ecef, sat.pos_ecef).unwrap();
+        if look.el_deg() < 15.0 {
+            continue;
+        }
+        let u = (sat.pos_ecef - oslo_ecef).normalize().unwrap();
+        let pr = sat.pos_ecef.distance(oslo_ecef) + true_bias_m
+            - SPEED_OF_LIGHT * (sat.clock_bias_s - sat.tgd_s);
+        let rr = u.dot(sat.vel_ecef - true_vel) + true_drift_mps
+            - SPEED_OF_LIGHT * sat.clock_drift_s_per_s;
+        let doppler_hz = -rr / GPS_L1_WAVELENGTH_M;
+        observations.push(SatelliteObservation {
+            prn: eph.prn,
+            pseudorange_c1c_m: pr,
+            pseudorange_l2_m: None,
+            doppler_d1c_hz: Some(doppler_hz),
+            snr_s1c_dbhz: None,
+        });
+    }
+
+    let epoch = ObservationEpoch {
+        time: t0,
+        epoch_flag: 0,
+        observations,
+    };
+    let spp_cfg = SolverConfig::phase1_bare();
+    let spp = solve_epoch(&epoch, &ephemerides, &spp_cfg).unwrap();
+    let dop_cfg = DopplerConfig {
+        use_sagnac: false,
+        use_relativity: false,
+        ..DopplerConfig::full()
+    };
+    let dop = solve_epoch_velocity(&epoch, &ephemerides, spp.pos_ecef, &dop_cfg).unwrap();
+    let ekf = Ekf::from_spp_and_doppler(&spp, &dop, t0, EkfConfig::dynamic()).unwrap();
+
+    assert!(ekf.position_ecef_m().distance(spp.pos_ecef) < 1e-12);
+    assert!(ekf.velocity_ecef_mps().distance(dop.velocity_ecef_mps) < 1e-12);
+    assert!((ekf.state()[6] - spp.clock_bias_m).abs() < 1e-12);
+    assert!((ekf.state()[7] - dop.clock_drift_mps).abs() < 1e-12);
 }

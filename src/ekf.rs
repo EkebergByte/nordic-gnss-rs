@@ -776,7 +776,7 @@ fn has_non_finite_8x8(m: &[[f64; EKF_STATE_DIM]; EKF_STATE_DIM]) -> bool {
     m.iter().any(|row| row.iter().any(|v| !v.is_finite()))
 }
 
-#[cfg(debug_assertions)]
+#[allow(dead_code)]
 fn is_symmetric_8x8(m: &[[f64; EKF_STATE_DIM]; EKF_STATE_DIM]) -> bool {
     for r in 0..EKF_STATE_DIM {
         for c in (r + 1)..EKF_STATE_DIM {
@@ -789,7 +789,7 @@ fn is_symmetric_8x8(m: &[[f64; EKF_STATE_DIM]; EKF_STATE_DIM]) -> bool {
     true
 }
 
-#[cfg(debug_assertions)]
+#[allow(dead_code)]
 fn has_non_negative_diag_8x8(m: &[[f64; EKF_STATE_DIM]; EKF_STATE_DIM]) -> bool {
     (0..EKF_STATE_DIM).all(|i| m[i][i] >= 0.0)
 }

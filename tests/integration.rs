@@ -7,6 +7,7 @@ use std::path::Path;
 
 use nordic_gnss::coords::{ecef_to_enu, ecef_to_geodetic, enu_to_ecef, ReferencePoint};
 use nordic_gnss::doppler::{solve_epoch_velocity, DopplerConfig, DopplerError};
+use nordic_gnss::ekf::{Ekf, EkfConfig};
 use nordic_gnss::metrics::{compute_dop, compute_validation_report, rmse, EpochRecord};
 use nordic_gnss::orbit::GpsEphemeris;
 use nordic_gnss::rinex::{parse_navigation_file, parse_observation_file};
@@ -363,4 +364,89 @@ fn static_doppler_osls_24h() {
 #[ignore = "requires local 24h RINEX files in data/raw/"]
 fn static_doppler_alic_24h() {
     assert_24h_doppler_with_ablations("ALIC", ALIC_24H);
+}
+
+fn assert_static_ekf_station(station: &str, label: &str, obs_path: &str, nav_path: &str) {
+    let obs = parse_observation_file(Path::new(obs_path))
+        .unwrap_or_else(|e| panic!("failed to parse {obs_path}: {e}"));
+    let nav = parse_navigation_file(Path::new(nav_path))
+        .unwrap_or_else(|e| panic!("failed to parse {nav_path}: {e}"));
+    let marker_ecef = obs
+        .approx_position_ecef
+        .unwrap_or_else(|| panic!("{station}: missing APPROX POSITION XYZ"));
+    let marker_ref = ReferencePoint::from_ecef(marker_ecef).expect("valid marker reference");
+    let arp_ecef = match obs.antenna_delta_enu {
+        Some(delta) => enu_to_ecef(delta, &marker_ref).expect("valid antenna delta"),
+        None => marker_ecef,
+    };
+    let arp_ref = ReferencePoint::from_ecef(arp_ecef).expect("valid ARP reference");
+
+    let spp_cfg = SolverConfig::phase2_full();
+    let ekf_cfg = EkfConfig::static_receiver();
+    let mut ekf: Option<Ekf> = None;
+    let mut pos_err_3d = Vec::new();
+    let mut vel_3d = Vec::new();
+    let mut epochs_solved = 0usize;
+
+    for epoch in &obs.epochs {
+        if ekf.is_none() {
+            if let Ok(spp) = solve_epoch(epoch, &nav, &spp_cfg) {
+                ekf = Some(
+                    Ekf::from_spp(&spp, epoch.time, ekf_cfg)
+                        .unwrap_or_else(|e| panic!("{station} EKF init failed: {e}")),
+                );
+                let enu = ecef_to_enu(spp.pos_ecef, &arp_ref).expect("valid ENU");
+                pos_err_3d.push(enu.norm_3d());
+                vel_3d.push(0.0);
+                epochs_solved += 1;
+            }
+            continue;
+        }
+        if let Some(filter) = ekf.as_mut() {
+            if let Ok(out) = filter.step(epoch, &nav) {
+                let enu = ecef_to_enu(out.pos_ecef_m, &arp_ref).expect("valid ENU");
+                pos_err_3d.push(enu.norm_3d());
+                vel_3d.push(out.vel_ecef_mps.norm());
+                epochs_solved += 1;
+            }
+        }
+    }
+
+    let solve_rate = epochs_solved as f64 / obs.epochs.len() as f64;
+    let pos_rmse = rmse(&pos_err_3d).expect("non-empty position errors");
+    let vel_rmse = rmse(&vel_3d).expect("non-empty velocity norms");
+    println!(
+        "[{station} EKF {label}] solved={}/{} {:.1}%, pos_RMSE_3D={:.3} m, vel_RMSE_3D={:.5} m/s",
+        epochs_solved,
+        obs.epochs.len(),
+        solve_rate * 100.0,
+        pos_rmse,
+        vel_rmse,
+    );
+
+    assert!(solve_rate >= MIN_SOLVE_RATE);
+    assert!(pos_rmse < MAX_SPP_PHASE2_RMSE_3D_M);
+    assert!(vel_rmse < MAX_STATIC_RMSE_3D_MPS);
+}
+
+#[test]
+fn static_ekf_osls_sample() {
+    assert_static_ekf_station("OSLS", "2h", OSLS_SAMPLE, BRDC_SAMPLE);
+}
+
+#[test]
+fn static_ekf_alic_sample() {
+    assert_static_ekf_station("ALIC", "2h", ALIC_SAMPLE, BRDC_SAMPLE);
+}
+
+#[test]
+#[ignore = "requires local 24h RINEX files in data/raw/"]
+fn static_ekf_osls_24h() {
+    assert_static_ekf_station("OSLS", "24h", OSLS_24H, BRDC_24H);
+}
+
+#[test]
+#[ignore = "requires local 24h RINEX files in data/raw/"]
+fn static_ekf_alic_24h() {
+    assert_static_ekf_station("ALIC", "24h", ALIC_24H, BRDC_24H);
 }

@@ -7,6 +7,7 @@ use nordic_gnss::coords::{ecef_to_geodetic, geodetic_to_ecef};
 use nordic_gnss::corrections::{
     apply_sagnac_rotation, ionosphere_free_pseudorange, relativistic_clock_correction,
 };
+use nordic_gnss::ekf::{Ekf, EkfConfig, EKF_STATE_DIM};
 use nordic_gnss::metrics::rmse;
 use nordic_gnss::orbit::{compute_satellite_state, solve_kepler};
 use nordic_gnss::rinex::{parse_navigation_str, parse_observation_str, parse_rinex_float};
@@ -389,6 +390,58 @@ fn fuzz_bit_level_ieee754_extremes_on_math_core() {
                     assert!(val.is_finite(), "invert_4x4 returned non-finite for bits={bits:#x}");
                 }
             }
+        }
+    }
+}
+
+#[test]
+fn fuzz_ekf_ieee754_extremes_and_bad_measurements() {
+    let patterns: [u64; 18] = [
+        0x0000_0000_0000_0000,
+        0x8000_0000_0000_0000,
+        0x0000_0000_0000_0001,
+        0x8000_0000_0000_0001,
+        0x000F_FFFF_FFFF_FFFF,
+        0x0010_0000_0000_0000,
+        0x3CB0_0000_0000_0000,
+        0x7FEF_FFFF_FFFF_FFFF,
+        0xFFEF_FFFF_FFFF_FFFF,
+        0x7FF0_0000_0000_0000,
+        0xFFF0_0000_0000_0000,
+        0x7FF8_0000_0000_0000,
+        0xFFF8_0000_0000_0001,
+        0x7FF8_DEAD_BEEF_CAFE,
+        (-1.0_f64).to_bits(),
+        (-1e9_f64).to_bits(),
+        1e9_f64.to_bits(),
+        1e-300_f64.to_bits(),
+    ];
+
+    let base_pos = geodetic_to_ecef(Geodetic::from_degrees(59.9139, 10.7522, 50.0)).unwrap();
+    let t0 = GpsTime::from_parts(2450, 1000, 0.0).unwrap();
+
+    for bits in patterns {
+        let x = f64::from_bits(bits);
+        let bad_cfg = EkfConfig {
+            accel_psd_m2_per_s3: x,
+            pseudorange_sigma_m: x,
+            doppler_sigma_mps: x,
+            elevation_mask_deg: x,
+            ..EkfConfig::dynamic()
+        };
+        let _ = bad_cfg.validate();
+
+        let v = Vec3::new(x, -x, x);
+        if let Ok(ekf) = Ekf::new(v, v, x, -x, t0, EkfConfig::dynamic()) {
+            assert!(ekf.state().iter().all(|s| s.is_finite()));
+            assert!(ekf.covariance().iter().all(|row| row.iter().all(|c| c.is_finite())));
+        }
+
+        let mut ekf = Ekf::new(base_pos, Vec3::zero(), 0.0, 0.0, t0, EkfConfig::dynamic()).unwrap();
+        let h = [x; EKF_STATE_DIM];
+        if ekf.update_scalar(h, x, x).is_ok() {
+            assert!(ekf.state().iter().all(|s| s.is_finite()));
+            assert!(ekf.covariance().iter().all(|row| row.iter().all(|c| c.is_finite() && !c.is_nan())));
         }
     }
 }
