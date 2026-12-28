@@ -4,8 +4,8 @@ use std::error::Error;
 use std::fmt;
 
 use crate::constants::{
-    DEFAULT_ELEVATION_MASK_DEG, MIN_SATELLITES_SPP, SPEED_OF_LIGHT, SPP_CONVERGENCE_M,
-    SPP_MAX_ITER,
+    DEFAULT_ELEVATION_MASK_DEG, MAX_ACCEPTABLE_PDOP, MIN_SATELLITES_SPP, SPEED_OF_LIGHT,
+    SPP_CONVERGENCE_M, SPP_MAX_ITER, SURFACE_RADIUS_THRESHOLD_M,
 };
 use crate::coords::{compute_az_el, ecef_to_geodetic};
 use crate::corrections::{apply_sagnac_rotation, ionosphere_free_pseudorange};
@@ -16,15 +16,6 @@ use crate::types::{EpochSolution, SatelliteState, Vec3};
 
 /// Pivot magnitude threshold below which `H^T W H` or `H^T H` is treated as singular.
 const SINGULAR_PIVOT_THRESHOLD: f64 = 1e-12;
-
-/// Minimum ECEF radius [m] at which the receiver estimate is considered near Earth's surface
-/// (safely outside the Earth-center singularity for geodetic/tropospheric evaluation).
-const SURFACE_RADIUS_THRESHOLD_M: f64 = 1_000_000.0;
-
-/// Maximum acceptable geometric PDOP before rejecting an epoch as numerically singular.
-/// Guards against near-coplanar 4-satellite geometries where `H^T W H` has tiny non-zero
-/// pivots (> 1e-12) but amplifies errors by 10^3..10^6x.
-const MAX_ACCEPTABLE_PDOP: f64 = 1_000.0;
 
 /// Error returned when Single Point Positioning fails for an epoch.
 #[derive(Debug, Clone, PartialEq)]

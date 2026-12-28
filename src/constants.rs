@@ -100,3 +100,9 @@ pub const MAX_EPHEMERIS_AGE_S: f64 = 7_200.0;
 
 /// Default elevation mask angle [deg] to reject low-horizon satellites.
 pub const DEFAULT_ELEVATION_MASK_DEG: f64 = 10.0;
+
+/// Minimum ECEF radius [m] at which a receiver estimate is safely outside Earth's center.
+pub const SURFACE_RADIUS_THRESHOLD_M: f64 = 1_000_000.0;
+
+/// Maximum acceptable geometric PDOP before rejecting an epoch as ill-conditioned.
+pub const MAX_ACCEPTABLE_PDOP: f64 = 1_000.0;
