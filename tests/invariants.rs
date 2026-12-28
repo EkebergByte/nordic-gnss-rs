@@ -4,7 +4,7 @@ mod common;
 
 use std::f64::consts::{FRAC_PI_2, PI, TAU};
 
-use common::{satellite_at_az_el, DeterministicRng};
+use common::{assert_covariance_axioms, satellite_at_az_el, DeterministicRng};
 use nordic_gnss::constants::{
     GPS_L1_FREQ_HZ, GPS_L1_WAVELENGTH_M, GPS_L2_FREQ_HZ, HALF_WEEK_SECONDS, MAX_EPHEMERIS_AGE_S,
     MU_GPS, OMEGA_EARTH, SECONDS_PER_WEEK, SPEED_OF_LIGHT,
@@ -17,6 +17,7 @@ use nordic_gnss::corrections::{
     apply_sagnac_rotation, ionosphere_free_pseudorange, relativistic_clock_correction,
 };
 use nordic_gnss::doppler::{solve_doppler_velocity, DopplerConfig, DopplerError};
+use nordic_gnss::ekf::{Ekf, EkfConfig, EKF_STATE_DIM};
 use nordic_gnss::metrics::{compute_dop, percentile, rmse};
 use nordic_gnss::orbit::{compute_satellite_state, solve_kepler, GpsEphemeris};
 use nordic_gnss::solver::{
@@ -518,4 +519,403 @@ fn invariant_doppler_wls_roundtrips_and_orthogonality() {
         solved_ok >= (SOLVER_SCENARIO_SAMPLES * 99) / 100,
         "too few Doppler scenarios converged: {solved_ok}/{SOLVER_SCENARIO_SAMPLES}"
     );
+}
+
+#[test]
+fn invariant_ekf_joseph_update_laws() {
+    let mut rng = DeterministicRng::from_seed(0xE1F0_0001_2026_1228);
+    let rx_ecef = geodetic_to_ecef(Geodetic::from_degrees(59.9139, 10.7522, 50.0)).unwrap();
+    let t0 = GpsTime::from_parts(2450, 1000, 0.0).unwrap();
+
+    for _ in 0..200 {
+        let mut ekf = Ekf::new(
+            rx_ecef,
+            Vec3::zero(),
+            0.0,
+            0.0,
+            t0,
+            EkfConfig::dynamic(),
+        )
+        .unwrap();
+        let mut prev_trace: f64 = (0..EKF_STATE_DIM).map(|i| ekf.covariance()[i][i]).sum();
+
+        for _ in 0..15 {
+            let mut h = [0.0_f64; EKF_STATE_DIM];
+            for item in &mut h {
+                *item = rng.next_range_f64(-1.0, 1.0);
+            }
+            let innov = rng.next_range_f64(-50.0, 50.0);
+            let var = 10.0_f64.powf(rng.next_range_f64(-6.0, 3.0));
+            ekf.update_scalar(h, innov, var).unwrap();
+
+            let cov = ekf.covariance();
+            let trace: f64 = (0..EKF_STATE_DIM).map(|i| cov[i][i]).sum();
+            assert!(trace <= prev_trace + 1e-8 * prev_trace.max(1.0));
+            for r in 0..EKF_STATE_DIM {
+                assert!(cov[r][r].is_finite() && cov[r][r] >= 0.0);
+                for c in (r + 1)..EKF_STATE_DIM {
+                    assert!((cov[r][c] - cov[c][r]).abs() <= 1e-10 * cov[r][c].abs().max(1.0));
+                }
+            }
+            prev_trace = trace;
+        }
+    }
+
+    // Long ill-conditioned sequence with small measurement variance.
+    let mut ekf = Ekf::new(
+        rx_ecef,
+        Vec3::zero(),
+        0.0,
+        0.0,
+        t0,
+        EkfConfig::static_receiver(),
+    )
+    .unwrap();
+    for i in 0..1_000 {
+        let idx = i % EKF_STATE_DIM;
+        let mut h = [0.0_f64; EKF_STATE_DIM];
+        h[idx] = 1.0;
+        ekf.update_scalar(h, 0.01, 1e-8).unwrap();
+    }
+    for i in 0..EKF_STATE_DIM {
+        assert!(ekf.covariance()[i][i].is_finite() && ekf.covariance()[i][i] >= 0.0);
+    }
+}
+
+#[test]
+fn invariant_ekf_prediction_covariance_growth() {
+    let mut rng = DeterministicRng::from_seed(0xE1F0_0002_2026_1228);
+    let rx_ecef = geodetic_to_ecef(Geodetic::from_degrees(59.9139, 10.7522, 50.0)).unwrap();
+    let critical_dt = [1e-9, 1e-3, 1.0, 30.0, 600.0, 3600.0];
+
+    for _ in 0..500 {
+        let t0 = GpsTime::from_parts(2450, rng.next_usize(604_800) as i64, 0.0).unwrap();
+        let dt = rng.next_biased_f64(0.0, 3600.0, &critical_dt, 1e-4);
+        let t1 = t0.add_seconds(dt).unwrap();
+        let cfg = EkfConfig {
+            accel_psd_m2_per_s3: rng.next_range_f64(0.0, 5.0),
+            clock_bias_psd_m2_per_s: rng.next_range_f64(0.0, 1.0),
+            clock_drift_psd_m2_per_s3: rng.next_range_f64(0.0, 0.5),
+            ..EkfConfig::dynamic()
+        };
+        let mut ekf = Ekf::new(rx_ecef, Vec3::zero(), 0.0, 0.0, t0, cfg).unwrap();
+        let p_before = *ekf.covariance();
+        ekf.predict_to(t1).unwrap();
+        let p_after = *ekf.covariance();
+
+        for i in 0..EKF_STATE_DIM {
+            assert!(p_after[i][i].is_finite());
+            assert!(p_after[i][i] + 1e-10 >= p_before[i][i]);
+        }
+        for r in 0..EKF_STATE_DIM {
+            for c in (r + 1)..EKF_STATE_DIM {
+                assert!(
+                    (p_after[r][c] - p_after[c][r]).abs()
+                        <= 1e-10 * p_after[r][c].abs().max(1.0)
+                );
+            }
+        }
+    }
+}
+
+#[test]
+fn invariant_ekf_synthetic_trajectories() {
+    let origin = Geodetic::from_degrees(59.9139, 10.7522, 50.0);
+    let r_enu = enu_rotation_matrix(origin.lat_rad, origin.lon_rad);
+    let ref_pt = ReferencePoint::from_geodetic(origin).unwrap();
+    let t0 = GpsTime::from_parts(2450, 10_000, 0.0).unwrap();
+
+    // Helper: feed synthetic pseudorange + Doppler updates from fixed geometry.
+    let feed_epoch = |ekf: &mut Ekf, true_pos: Vec3, true_vel: Vec3, true_b: f64, true_d: f64| {
+        let sat_specs = [
+            (15.0, 45.0),
+            (105.0, 35.0),
+            (195.0, 50.0),
+            (285.0, 30.0),
+            (60.0, 72.0),
+            (240.0, 68.0),
+        ];
+        for (idx, &(az_deg, el_deg)) in sat_specs.iter().enumerate() {
+            let sat = satellite_at_az_el(
+                (idx + 1) as u8,
+                origin,
+                true_pos,
+                az_deg,
+                el_deg,
+                22_000_000.0,
+                0.0,
+            );
+            let rx_est = ekf.position_ecef_m();
+            let diff = sat.pos_ecef - rx_est;
+            let rho_est = diff.norm();
+            let u_est = diff.scale(1.0 / rho_est);
+            let pr_meas = sat.pos_ecef.distance(true_pos) + true_b;
+            let pr_pred = rho_est + ekf.state()[6];
+            ekf.update_scalar(
+                [-u_est.x, -u_est.y, -u_est.z, 0.0, 0.0, 0.0, 1.0, 0.0],
+                pr_meas - pr_pred,
+                0.5 * 0.5,
+            )
+            .unwrap();
+
+            let u_true = (sat.pos_ecef - true_pos).normalize().unwrap();
+            let rr_meas = -u_true.dot(true_vel) + true_d;
+            let rr_pred = -u_est.dot(ekf.velocity_ecef_mps()) + ekf.state()[7];
+            ekf.update_scalar(
+                [0.0, 0.0, 0.0, -u_est.x, -u_est.y, -u_est.z, 0.0, 1.0],
+                rr_meas - rr_pred,
+                0.05 * 0.05,
+            )
+            .unwrap();
+        }
+    };
+
+    // 1. Static hover.
+    let mut ekf_static = Ekf::new(
+        ref_pt.ecef + Vec3::new(3.0, -2.0, 4.0),
+        Vec3::zero(),
+        10.0,
+        0.0,
+        t0,
+        EkfConfig::static_receiver(),
+    )
+    .unwrap();
+    for k in 1..=30 {
+        ekf_static.predict_to(t0.add_seconds(k as f64).unwrap()).unwrap();
+        feed_epoch(&mut ekf_static, ref_pt.ecef, Vec3::zero(), 0.0, 0.0);
+    }
+    assert!(ekf_static.position_ecef_m().distance(ref_pt.ecef) < 0.05);
+    assert!(ekf_static.velocity_ecef_mps().norm() < 0.02);
+
+    // 2. Constant-velocity cruise (boat / straight rover).
+    let cruise_vel = Vec3::new(
+        r_enu[0][0] * 5.0 + r_enu[1][0] * 2.0,
+        r_enu[0][1] * 5.0 + r_enu[1][1] * 2.0,
+        r_enu[0][2] * 5.0 + r_enu[1][2] * 2.0,
+    );
+    let mut ekf_cruise = Ekf::new(
+        ref_pt.ecef,
+        Vec3::zero(),
+        0.0,
+        0.0,
+        t0,
+        EkfConfig::dynamic(),
+    )
+    .unwrap();
+    let mut last_pos = ref_pt.ecef;
+    for k in 1..=40 {
+        let t = k as f64;
+        last_pos = ref_pt.ecef + cruise_vel.scale(t);
+        ekf_cruise.predict_to(t0.add_seconds(t).unwrap()).unwrap();
+        feed_epoch(&mut ekf_cruise, last_pos, cruise_vel, 0.5 * t, 0.5);
+    }
+    assert!(ekf_cruise.position_ecef_m().distance(last_pos) < 0.25);
+    assert!(ekf_cruise.velocity_ecef_mps().distance(cruise_vel) < 0.1);
+
+    // 3. Circular arc (robot turning with centripetal acceleration).
+    let radius_m = 40.0;
+    let omega = 0.08_f64;
+    let mut ekf_turn = Ekf::new(
+        ref_pt.ecef,
+        Vec3::zero(),
+        0.0,
+        0.0,
+        t0,
+        EkfConfig::dynamic(),
+    )
+    .unwrap();
+    let mut turn_pos = ref_pt.ecef;
+    for k in 1..=50 {
+        let t = k as f64;
+        let angle = omega * t;
+        let enu_pos = Enu::new(radius_m * angle.cos(), radius_m * angle.sin(), 0.0);
+        turn_pos = enu_to_ecef(enu_pos, &ref_pt).unwrap();
+        let ve = -radius_m * omega * angle.sin();
+        let vn = radius_m * omega * angle.cos();
+        let turn_vel = Vec3::new(
+            r_enu[0][0] * ve + r_enu[1][0] * vn,
+            r_enu[0][1] * ve + r_enu[1][1] * vn,
+            r_enu[0][2] * ve + r_enu[1][2] * vn,
+        );
+        ekf_turn.predict_to(t0.add_seconds(t).unwrap()).unwrap();
+        feed_epoch(&mut ekf_turn, turn_pos, turn_vel, 0.0, 0.0);
+    }
+    assert!(ekf_turn.position_ecef_m().distance(turn_pos) < 1.0);
+
+    // 4. GNSS outage followed by re-acquisition.
+    let p_before_outage = ekf_cruise.covariance()[0][0];
+    for k in 41..=60 {
+        ekf_cruise.predict_to(t0.add_seconds(k as f64).unwrap()).unwrap();
+    }
+    let p_after_outage = ekf_cruise.covariance()[0][0];
+    assert!(p_after_outage > p_before_outage);
+    let recovered_pos = ref_pt.ecef + cruise_vel.scale(60.0);
+    for k in 61..=70 {
+        let t = k as f64;
+        let p = ref_pt.ecef + cruise_vel.scale(t);
+        ekf_cruise.predict_to(t0.add_seconds(t).unwrap()).unwrap();
+        feed_epoch(&mut ekf_cruise, p, cruise_vel, 0.5 * t, 0.5);
+    }
+    assert!(ekf_cruise.covariance()[0][0] < p_after_outage);
+    assert!(ekf_cruise.position_ecef_m().distance(recovered_pos + cruise_vel.scale(10.0)) < 0.25);
+}
+
+#[test]
+fn invariant_ekf_algebraic_axioms() {
+    let mut rng = DeterministicRng::from_seed(0xA410_0001_2026_1228);
+    let rx_ecef = geodetic_to_ecef(Geodetic::from_degrees(59.9139, 10.7522, 50.0)).unwrap();
+    let t0 = GpsTime::from_parts(2450, 10_000, 0.0).unwrap();
+
+    for _ in 0..250 {
+        let cfg = EkfConfig {
+            accel_psd_m2_per_s3: rng.next_range_f64(0.0, 2.0),
+            clock_bias_psd_m2_per_s: rng.next_range_f64(0.0, 1.0),
+            clock_drift_psd_m2_per_s3: rng.next_range_f64(0.0, 0.5),
+            ..EkfConfig::dynamic()
+        };
+        let init_vel = Vec3::new(
+            rng.next_range_f64(-20.0, 20.0),
+            rng.next_range_f64(-20.0, 20.0),
+            rng.next_range_f64(-10.0, 10.0),
+        );
+        let init_b = rng.next_range_f64(-100.0, 100.0);
+        let init_d = rng.next_range_f64(-5.0, 5.0);
+
+        // Axiom 1: Chapman-Kolmogorov semigroup predict(dt1) ; predict(dt2) == predict(dt1 + dt2).
+        let dt1 = rng.next_range_f64(0.0, 60.0);
+        let dt2 = rng.next_range_f64(0.0, 60.0);
+        let mut two_step = Ekf::new(rx_ecef, init_vel, init_b, init_d, t0, cfg).unwrap();
+        let t1 = t0.add_seconds(dt1).unwrap();
+        let t2 = t1.add_seconds(dt2).unwrap();
+        two_step.predict_to(t1).unwrap();
+        two_step.predict_to(t2).unwrap();
+
+        let mut one_step = Ekf::new(rx_ecef, init_vel, init_b, init_d, t0, cfg).unwrap();
+        one_step.predict_to(t2).unwrap();
+
+        for i in 0..EKF_STATE_DIM {
+            let x_tol = 1e-9 * one_step.state()[i].abs().max(1.0);
+            assert!((two_step.state()[i] - one_step.state()[i]).abs() <= x_tol);
+            for j in 0..EKF_STATE_DIM {
+                let p_tol = 1e-9 * one_step.covariance()[i][j].abs().max(1.0);
+                assert!(
+                    (two_step.covariance()[i][j] - one_step.covariance()[i][j]).abs() <= p_tol
+                );
+            }
+        }
+        assert_covariance_axioms(one_step.covariance(), &mut rng);
+
+        // Generate two random linear measurement rows.
+        let mut h1 = [0.0_f64; EKF_STATE_DIM];
+        let mut h2 = [0.0_f64; EKF_STATE_DIM];
+        for i in 0..EKF_STATE_DIM {
+            h1[i] = rng.next_range_f64(-1.0, 1.0);
+            h2[i] = rng.next_range_f64(-1.0, 1.0);
+        }
+        let z1 = rng.next_range_f64(-20.0, 20.0);
+        let z2 = rng.next_range_f64(-20.0, 20.0);
+        let r1 = 10.0_f64.powf(rng.next_range_f64(-2.0, 2.0));
+        let r2 = 10.0_f64.powf(rng.next_range_f64(-2.0, 2.0));
+
+        // Linear update with true measurement z - h * x computed from current state.
+        let p_before = *one_step.covariance();
+        let x_before = *one_step.state();
+
+        // Axiom 2: Loewner order P_after <= P_before.
+        let mut updated = one_step.clone();
+        updated.update_scalar(h1, z1, r1).unwrap();
+        let p_after = *updated.covariance();
+        assert_covariance_axioms(&p_after, &mut rng);
+        for _ in 0..16 {
+            let mut v = [0.0_f64; EKF_STATE_DIM];
+            for item in &mut v {
+                *item = rng.next_range_f64(-1.0, 1.0);
+            }
+            let mut diff_quad = 0.0_f64;
+            let mut scale = 1.0_f64;
+            for r in 0..EKF_STATE_DIM {
+                scale = scale.max(p_before[r][r]);
+                for c in 0..EKF_STATE_DIM {
+                    diff_quad += v[r] * (p_before[r][c] - p_after[r][c]) * v[c];
+                }
+            }
+            assert!(diff_quad >= -1e-9 * scale, "Loewner violated: {diff_quad}");
+        }
+
+        // Axiom 3: Commutativity of sequential linear updates for fixed observation vectors.
+        let abs_z1: f64 = (0..EKF_STATE_DIM).map(|i| h1[i] * x_before[i]).sum::<f64>() + z1;
+        let abs_z2: f64 = (0..EKF_STATE_DIM).map(|i| h2[i] * x_before[i]).sum::<f64>() + z2;
+
+        let mut ab = one_step.clone();
+        let v1_ab = abs_z1 - (0..EKF_STATE_DIM).map(|i| h1[i] * ab.state()[i]).sum::<f64>();
+        ab.update_scalar(h1, v1_ab, r1).unwrap();
+        let v2_ab = abs_z2 - (0..EKF_STATE_DIM).map(|i| h2[i] * ab.state()[i]).sum::<f64>();
+        ab.update_scalar(h2, v2_ab, r2).unwrap();
+
+        let mut ba = one_step.clone();
+        let v2_ba = abs_z2 - (0..EKF_STATE_DIM).map(|i| h2[i] * ba.state()[i]).sum::<f64>();
+        ba.update_scalar(h2, v2_ba, r2).unwrap();
+        let v1_ba = abs_z1 - (0..EKF_STATE_DIM).map(|i| h1[i] * ba.state()[i]).sum::<f64>();
+        ba.update_scalar(h1, v1_ba, r1).unwrap();
+
+        for i in 0..EKF_STATE_DIM {
+            let x_tol = 1e-8 * ab.state()[i].abs().max(1.0);
+            assert!((ab.state()[i] - ba.state()[i]).abs() <= x_tol);
+            for j in 0..EKF_STATE_DIM {
+                let p_tol = 1e-8 * ab.covariance()[i][j].abs().max(1.0);
+                assert!((ab.covariance()[i][j] - ba.covariance()[i][j]).abs() <= p_tol);
+            }
+        }
+
+        // Axiom 4: Joseph form equals standard P - K h^T P on well-conditioned covariance.
+        let mut ph = [0.0_f64; EKF_STATE_DIM];
+        for r in 0..EKF_STATE_DIM {
+            for c in 0..EKF_STATE_DIM {
+                ph[r] += p_before[r][c] * h1[c];
+            }
+        }
+        let s = r1 + (0..EKF_STATE_DIM).map(|i| h1[i] * ph[i]).sum::<f64>();
+        for r in 0..EKF_STATE_DIM {
+            let kr = ph[r] / s;
+            for c in 0..EKF_STATE_DIM {
+                let std_entry = p_before[r][c] - kr * ph[c];
+                let tol = 1e-8 * p_before[r][r].max(p_before[c][c]).max(1.0);
+                assert!((p_after[r][c] - std_entry).abs() <= tol);
+            }
+        }
+
+        // Axiom 5: Zero innovation leaves state fixed while reducing covariance.
+        let mut zero_innov = one_step.clone();
+        zero_innov.update_scalar(h1, 0.0, r1).unwrap();
+        for i in 0..EKF_STATE_DIM {
+            assert_eq!(zero_innov.state()[i], x_before[i]);
+        }
+
+        // Axiom 6: Infinite measurement variance leaves state and covariance unchanged.
+        let mut inf_noise = one_step.clone();
+        inf_noise.update_scalar(h1, z1, 1e24).unwrap();
+        for i in 0..EKF_STATE_DIM {
+            assert!((inf_noise.state()[i] - x_before[i]).abs() < 1e-10 * x_before[i].abs().max(1.0));
+            for j in 0..EKF_STATE_DIM {
+                let p_scale = p_before[i][i].max(p_before[j][j]).max(1.0);
+                assert!(
+                    (inf_noise.covariance()[i][j] - p_before[i][j]).abs() < 1e-10 * p_scale
+                );
+            }
+        }
+
+        // Axiom 7: Scale invariance (alpha * h, alpha * z, alpha^2 * r) yields identical posterior.
+        let alpha = 10.0_f64.powf(rng.next_range_f64(-2.0, 2.0));
+        let h_scaled = h1.map(|v| v * alpha);
+        let mut scaled = one_step.clone();
+        scaled.update_scalar(h_scaled, z1 * alpha, r1 * alpha * alpha).unwrap();
+        for i in 0..EKF_STATE_DIM {
+            let x_tol = 1e-8 * updated.state()[i].abs().max(1.0);
+            assert!((scaled.state()[i] - updated.state()[i]).abs() <= x_tol);
+            for j in 0..EKF_STATE_DIM {
+                let p_tol = 1e-8 * updated.covariance()[i][j].abs().max(1.0);
+                assert!((scaled.covariance()[i][j] - updated.covariance()[i][j]).abs() <= p_tol);
+            }
+        }
+    }
 }

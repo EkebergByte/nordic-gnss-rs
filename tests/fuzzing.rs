@@ -2,14 +2,18 @@
 
 mod common;
 
-use common::DeterministicRng;
+use common::{assert_covariance_axioms, DeterministicRng};
 use nordic_gnss::coords::{ecef_to_geodetic, geodetic_to_ecef};
 use nordic_gnss::corrections::{
     apply_sagnac_rotation, ionosphere_free_pseudorange, relativistic_clock_correction,
 };
+use nordic_gnss::ekf::{Ekf, EkfConfig, EKF_STATE_DIM};
 use nordic_gnss::metrics::rmse;
 use nordic_gnss::orbit::{compute_satellite_state, solve_kepler};
-use nordic_gnss::rinex::{parse_navigation_str, parse_observation_str, parse_rinex_float};
+use nordic_gnss::rinex::{
+    parse_navigation_str, parse_observation_str, parse_rinex_float, ObservationEpoch,
+    SatelliteObservation,
+};
 use nordic_gnss::solver::invert_4x4;
 use nordic_gnss::time::{wrap_week_diff, GpsTime};
 use nordic_gnss::troposphere::{elevation_weight, saastamoinen_delay};
@@ -388,6 +392,117 @@ fn fuzz_bit_level_ieee754_extremes_on_math_core() {
                 for val in row {
                     assert!(val.is_finite(), "invert_4x4 returned non-finite for bits={bits:#x}");
                 }
+            }
+        }
+    }
+}
+
+#[test]
+fn fuzz_ekf_ieee754_extremes_and_bad_measurements() {
+    let patterns: [u64; 18] = [
+        0x0000_0000_0000_0000,
+        0x8000_0000_0000_0000,
+        0x0000_0000_0000_0001,
+        0x8000_0000_0000_0001,
+        0x000F_FFFF_FFFF_FFFF,
+        0x0010_0000_0000_0000,
+        0x3CB0_0000_0000_0000,
+        0x7FEF_FFFF_FFFF_FFFF,
+        0xFFEF_FFFF_FFFF_FFFF,
+        0x7FF0_0000_0000_0000,
+        0xFFF0_0000_0000_0000,
+        0x7FF8_0000_0000_0000,
+        0xFFF8_0000_0000_0001,
+        0x7FF8_DEAD_BEEF_CAFE,
+        (-1.0_f64).to_bits(),
+        (-1e9_f64).to_bits(),
+        1e9_f64.to_bits(),
+        1e-300_f64.to_bits(),
+    ];
+
+    let base_pos = geodetic_to_ecef(Geodetic::from_degrees(59.9139, 10.7522, 50.0)).unwrap();
+    let t0 = GpsTime::from_parts(2450, 1000, 0.0).unwrap();
+
+    for bits in patterns {
+        let x = f64::from_bits(bits);
+        let bad_cfg = EkfConfig {
+            accel_psd_m2_per_s3: x,
+            pseudorange_sigma_m: x,
+            doppler_sigma_mps: x,
+            elevation_mask_deg: x,
+            ..EkfConfig::dynamic()
+        };
+        let _ = bad_cfg.validate();
+
+        let v = Vec3::new(x, -x, x);
+        if let Ok(ekf) = Ekf::new(v, v, x, -x, t0, EkfConfig::dynamic()) {
+            assert!(ekf.state().iter().all(|s| s.is_finite()));
+            assert!(ekf.covariance().iter().all(|row| row.iter().all(|c| c.is_finite())));
+        }
+
+        let mut ekf = Ekf::new(base_pos, Vec3::zero(), 0.0, 0.0, t0, EkfConfig::dynamic()).unwrap();
+        let h = [x; EKF_STATE_DIM];
+        if ekf.update_scalar(h, x, x).is_ok() {
+            assert!(ekf.state().iter().all(|s| s.is_finite()));
+            assert!(ekf.covariance().iter().all(|row| row.iter().all(|c| c.is_finite() && !c.is_nan())));
+        }
+    }
+}
+
+#[test]
+fn fuzz_ekf_step_corrupt_epochs() {
+    let mut rng = DeterministicRng::from_seed(0xE1F0_F00D_2026_1228);
+    let base_pos = geodetic_to_ecef(Geodetic::from_degrees(59.9139, 10.7522, 50.0)).unwrap();
+    let t0 = GpsTime::from_parts(2450, 1000, 0.0).unwrap();
+    let nav = parse_navigation_str(BASE_NAV).unwrap_or_default();
+
+    let bad_vals = [
+        f64::NAN,
+        f64::INFINITY,
+        f64::NEG_INFINITY,
+        0.0,
+        -0.0,
+        -1.0,
+        -22_000_000.0,
+        1e-300,
+        1e9,
+        1e20,
+    ];
+
+    let mut ekf = Ekf::new(base_pos, Vec3::zero(), 0.0, 0.0, t0, EkfConfig::dynamic()).unwrap();
+    for (k, &val) in bad_vals.iter().enumerate() {
+        let before = ekf.clone();
+        let observations = vec![
+            SatelliteObservation {
+                prn: 1,
+                pseudorange_c1c_m: val,
+                pseudorange_l2_m: Some(-val),
+                doppler_d1c_hz: Some(val),
+                snr_s1c_dbhz: Some(val),
+            },
+            SatelliteObservation {
+                prn: 32,
+                pseudorange_c1c_m: -val,
+                pseudorange_l2_m: None,
+                doppler_d1c_hz: Some(1e9),
+                snr_s1c_dbhz: None,
+            },
+        ];
+        let epoch = ObservationEpoch {
+            time: t0.add_seconds((k + 1) as f64).unwrap(),
+            epoch_flag: 0,
+            observations,
+        };
+        match ekf.step(&epoch, &nav) {
+            Ok(out) => {
+                assert!(out.pos_ecef_m.is_finite());
+                assert!(out.vel_ecef_mps.is_finite());
+                assert!(out.clock_bias_m.is_finite());
+                assert!(out.clock_drift_mps.is_finite());
+                assert_covariance_axioms(&out.covariance, &mut rng);
+            }
+            Err(_) => {
+                assert_eq!(ekf, before);
             }
         }
     }
