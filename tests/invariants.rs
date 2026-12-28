@@ -6,8 +6,8 @@ use std::f64::consts::{FRAC_PI_2, PI, TAU};
 
 use common::{satellite_at_az_el, DeterministicRng};
 use nordic_gnss::constants::{
-    GPS_L1_FREQ_HZ, GPS_L2_FREQ_HZ, HALF_WEEK_SECONDS, MAX_EPHEMERIS_AGE_S, MU_GPS, OMEGA_EARTH,
-    SECONDS_PER_WEEK, SPEED_OF_LIGHT,
+    GPS_L1_FREQ_HZ, GPS_L1_WAVELENGTH_M, GPS_L2_FREQ_HZ, HALF_WEEK_SECONDS, MAX_EPHEMERIS_AGE_S,
+    MU_GPS, OMEGA_EARTH, SECONDS_PER_WEEK, SPEED_OF_LIGHT,
 };
 use nordic_gnss::coords::{
     compute_az_el, ecef_to_enu, ecef_to_geodetic, enu_rotation_matrix, enu_to_ecef,
@@ -16,6 +16,7 @@ use nordic_gnss::coords::{
 use nordic_gnss::corrections::{
     apply_sagnac_rotation, ionosphere_free_pseudorange, relativistic_clock_correction,
 };
+use nordic_gnss::doppler::{solve_doppler_velocity, DopplerConfig, DopplerError};
 use nordic_gnss::metrics::{compute_dop, percentile, rmse};
 use nordic_gnss::orbit::{compute_satellite_state, solve_kepler, GpsEphemeris};
 use nordic_gnss::solver::{
@@ -452,4 +453,69 @@ fn invariant_metrics_dop_trace_rmse_and_percentile() {
         let p2 = rng.next_range_f64(p1, 100.0);
         assert!(percentile(&values, p1).unwrap() <= percentile(&values, p2).unwrap() + 1e-12);
     }
+}
+
+#[test]
+fn invariant_doppler_wls_roundtrips_and_orthogonality() {
+    let mut rng = DeterministicRng::from_seed(SEED_SOLVER ^ 0xD099_1E40);
+    let omega_over_c = OMEGA_EARTH / SPEED_OF_LIGHT;
+    let cfg = DopplerConfig::full();
+    let mut solved_ok = 0usize;
+
+    for _ in 0..SOLVER_SCENARIO_SAMPLES {
+        let rx_geo = random_geodetic(&mut rng, -400.0, 15_000.0);
+        let rx_ecef = geodetic_to_ecef(rx_geo).unwrap();
+        let true_vel = Vec3::new(
+            rng.next_range_f64(-300.0, 300.0),
+            rng.next_range_f64(-300.0, 300.0),
+            rng.next_range_f64(-300.0, 300.0),
+        );
+        let true_clk_drift_mps = rng.next_range_f64(-500.0, 500.0);
+        let sat_count = 6 + rng.next_usize(7);
+        let mut sats = random_constellation(&mut rng, rx_geo, rx_ecef, sat_count);
+        for s in &mut sats {
+            s.vel_ecef = Vec3::new(
+                rng.next_range_f64(-4_000.0, 4_000.0),
+                rng.next_range_f64(-4_000.0, 4_000.0),
+                rng.next_range_f64(-4_000.0, 4_000.0),
+            );
+            s.clock_drift_s_per_s = rng.next_range_f64(-1e-10, 1e-10);
+            s.relativistic_clock_drift_s_per_s = rng.next_range_f64(-1e-12, 1e-12);
+        }
+
+        let dopplers_hz: Vec<f64> = sats
+            .iter()
+            .map(|s| {
+                let u = (s.pos_ecef - rx_ecef).normalize().unwrap();
+                let sagnac = omega_over_c
+                    * (s.vel_ecef.x * rx_ecef.y + s.pos_ecef.x * true_vel.y
+                        - s.vel_ecef.y * rx_ecef.x - s.pos_ecef.y * true_vel.x);
+                let rr = u.dot(s.vel_ecef - true_vel)
+                    + true_clk_drift_mps
+                    - SPEED_OF_LIGHT * (s.clock_drift_s_per_s + s.relativistic_clock_drift_s_per_s)
+                    + sagnac;
+                -rr / GPS_L1_WAVELENGTH_M
+            })
+            .collect();
+
+        match solve_doppler_velocity(&sats, &dopplers_hz, rx_ecef, &cfg) {
+            Ok(sol) => {
+                solved_ok += 1;
+                assert!(sol.velocity_ecef_mps.distance(true_vel) < 1e-6);
+                assert!((sol.clock_drift_mps - true_clk_drift_mps).abs() < 1e-6);
+                for &res in &sol.residuals_mps {
+                    assert!(res.abs() < 1e-6);
+                }
+                let enu = sol.velocity_enu(rx_geo).unwrap();
+                assert!((enu.speed_3d_mps() - sol.speed_3d_mps()).abs() < 1e-9);
+            }
+            Err(DopplerError::SingularGeometry { .. }) => {}
+            Err(err) => panic!("unexpected Doppler failure on clean geometry: {err}"),
+        }
+    }
+
+    assert!(
+        solved_ok >= (SOLVER_SCENARIO_SAMPLES * 99) / 100,
+        "too few Doppler scenarios converged: {solved_ok}/{SOLVER_SCENARIO_SAMPLES}"
+    );
 }

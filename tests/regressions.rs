@@ -6,8 +6,8 @@ use std::f64::consts::{FRAC_PI_2, PI, TAU};
 
 use common::satellite_at_az_el;
 use nordic_gnss::constants::{
-    GPS_L1_FREQ_HZ, GPS_L2_FREQ_HZ, HALF_WEEK_SECONDS, MU_GPS, OMEGA_EARTH, RELATIVITY_F,
-    SECONDS_PER_WEEK, SPEED_OF_LIGHT, WGS84_A, WGS84_B, WGS84_E2,
+    GPS_L1_FREQ_HZ, GPS_L1_WAVELENGTH_M, GPS_L2_FREQ_HZ, HALF_WEEK_SECONDS, MU_GPS, OMEGA_EARTH,
+    RELATIVITY_F, SECONDS_PER_WEEK, SPEED_OF_LIGHT, WGS84_A, WGS84_B, WGS84_E2,
 };
 use nordic_gnss::coords::{
     compute_az_el, ecef_to_enu, ecef_to_geodetic, enu_rotation_matrix, enu_to_ecef,
@@ -16,6 +16,10 @@ use nordic_gnss::coords::{
 use nordic_gnss::corrections::{
     apply_sagnac_rotation, ionosphere_free_pseudorange, relativistic_clock_correction,
     CorrectionError,
+};
+use nordic_gnss::doppler::{
+    doppler_to_range_rate_mps, solve_doppler_velocity, solve_epoch_velocity, DopplerConfig,
+    DopplerError,
 };
 use nordic_gnss::metrics::{
     compute_dop, compute_validation_report, percentile, rmse, write_epochs_csv, EpochRecord,
@@ -1288,4 +1292,238 @@ fn regression_solver_invalid_config_nonfinite_state_and_depression_tropo() {
         matches!(err, SolverError::InvalidInput { reason } if reason.contains("troposphere")),
         "expected troposphere failure on converged deep depression, got: {err}"
     );
+}
+
+#[test]
+fn regression_doppler_sign_and_invalid_inputs() {
+    let rr_pos = doppler_to_range_rate_mps(100.0, GPS_L1_WAVELENGTH_M).unwrap();
+    assert!(rr_pos < 0.0);
+    assert!((rr_pos + 100.0 * GPS_L1_WAVELENGTH_M).abs() < 1e-12);
+    assert_eq!(doppler_to_range_rate_mps(-0.0, GPS_L1_WAVELENGTH_M).unwrap().to_bits(), 0.0_f64.to_bits());
+    assert!(matches!(doppler_to_range_rate_mps(f64::NAN, GPS_L1_WAVELENGTH_M), Err(DopplerError::InvalidInput { .. })));
+    assert!(matches!(doppler_to_range_rate_mps(10.0, 0.0), Err(DopplerError::InvalidInput { .. })));
+    assert!(matches!(doppler_to_range_rate_mps(10.0, -0.19), Err(DopplerError::InvalidInput { .. })));
+    assert!(matches!(doppler_to_range_rate_mps(f64::MAX, 1e10), Err(DopplerError::NonFiniteResult)));
+
+    let oslo_geo = Geodetic::from_degrees(59.7366, 10.3679, 250.0);
+    let oslo_ecef = geodetic_to_ecef(oslo_geo).unwrap();
+    let cfg = DopplerConfig::full();
+
+    let three_sats: Vec<SatelliteState> = [10.0, 130.0, 250.0]
+        .iter()
+        .enumerate()
+        .map(|(i, &az)| satellite_at_az_el((i + 1) as u8, oslo_geo, oslo_ecef, az, 45.0, 21e6, 0.0))
+        .collect();
+    assert!(matches!(
+        solve_doppler_velocity(&three_sats, &[0.0; 3], oslo_ecef, &cfg),
+        Err(DopplerError::InsufficientSatellites { available: 3, required: 4 })
+    ));
+
+    let cone_sats: Vec<SatelliteState> = [0.0, 90.0, 180.0, 270.0]
+        .iter()
+        .enumerate()
+        .map(|(i, &az)| satellite_at_az_el((i + 1) as u8, oslo_geo, oslo_ecef, az, 45.0, 21e6, 0.0))
+        .collect();
+    assert!(matches!(
+        solve_doppler_velocity(&cone_sats, &[0.0; 4], oslo_ecef, &cfg),
+        Err(DopplerError::SingularGeometry { .. })
+    ));
+    assert!(matches!(
+        solve_doppler_velocity(&cone_sats, &[0.0; 3], oslo_ecef, &cfg),
+        Err(DopplerError::InvalidInput { .. })
+    ));
+    assert!(matches!(
+        solve_doppler_velocity(&cone_sats, &[0.0; 4], Vec3::zero(), &cfg),
+        Err(DopplerError::InvalidInput { .. })
+    ));
+    assert!(matches!(
+        solve_doppler_velocity(&cone_sats, &[0.0, f64::NAN, 0.0, 0.0], oslo_ecef, &cfg),
+        Err(DopplerError::InvalidInput { .. })
+    ));
+
+    let mut bad_sat = cone_sats;
+    bad_sat[2].clock_drift_s_per_s = f64::INFINITY;
+    assert!(matches!(
+        solve_doppler_velocity(&bad_sat, &[0.0; 4], oslo_ecef, &cfg),
+        Err(DopplerError::InvalidInput { .. })
+    ));
+
+    let empty_epoch = ObservationEpoch {
+        time: GpsTime::new(2450, 0.0).unwrap(),
+        epoch_flag: 0,
+        observations: Vec::new(),
+    };
+    let bad_mask = DopplerConfig { elevation_mask_deg: 90.0, ..cfg };
+    assert!(matches!(
+        solve_epoch_velocity(&empty_epoch, &[], oslo_ecef, &bad_mask),
+        Err(DopplerError::InvalidInput { .. })
+    ));
+}
+
+#[test]
+fn regression_doppler_zero_noise_recovery_and_sagnac() {
+    let oslo_geo = Geodetic::from_degrees(59.7366, 10.3679, 250.0);
+    let oslo_ecef = geodetic_to_ecef(oslo_geo).unwrap();
+    let true_vel = Vec3::new(12.5, -8.3, 4.1);
+    let true_clk_drift_mps = 145.7;
+    let omega_over_c = OMEGA_EARTH / SPEED_OF_LIGHT;
+
+    let geometry = [
+        (1, 15.0, 25.0, 22_000_000.0, Vec3::new(1200.0, -2100.0, 2800.0), 1.2e-11, -3.4e-13),
+        (3, 75.0, 55.0, 20_800_000.0, Vec3::new(-1900.0, 1400.0, -2900.0), -2.5e-11, 4.1e-13),
+        (7, 130.0, 35.0, 21_500_000.0, Vec3::new(2400.0, 900.0, -2700.0), 8.0e-12, 1.5e-13),
+        (11, 195.0, 70.0, 20_300_000.0, Vec3::new(-800.0, -2600.0, 2600.0), -6.3e-12, -2.2e-13),
+        (14, 245.0, 20.0, 23_100_000.0, Vec3::new(1600.0, 2200.0, 2100.0), 3.1e-11, 5.0e-13),
+        (19, 305.0, 45.0, 21_200_000.0, Vec3::new(-2500.0, -1100.0, -2400.0), -1.7e-11, -1.8e-13),
+    ];
+
+    let sats: Vec<SatelliteState> = geometry
+        .iter()
+        .map(|&(prn, az, el, rng, vel, df, drel)| {
+            let mut s = satellite_at_az_el(prn, oslo_geo, oslo_ecef, az, el, rng, 0.0);
+            s.vel_ecef = vel;
+            s.clock_drift_s_per_s = df;
+            s.relativistic_clock_drift_s_per_s = drel;
+            s
+        })
+        .collect();
+
+    let dopplers_hz: Vec<f64> = sats
+        .iter()
+        .map(|s| {
+            let u = (s.pos_ecef - oslo_ecef).normalize().unwrap();
+            let sagnac = omega_over_c
+                * (s.vel_ecef.x * oslo_ecef.y + s.pos_ecef.x * true_vel.y
+                    - s.vel_ecef.y * oslo_ecef.x - s.pos_ecef.y * true_vel.x);
+            let range_rate = u.dot(s.vel_ecef - true_vel)
+                + true_clk_drift_mps
+                - SPEED_OF_LIGHT * (s.clock_drift_s_per_s + s.relativistic_clock_drift_s_per_s)
+                + sagnac;
+            -range_rate / GPS_L1_WAVELENGTH_M
+        })
+        .collect();
+
+    let sol = solve_doppler_velocity(&sats, &dopplers_hz, oslo_ecef, &DopplerConfig::full()).unwrap();
+    assert_eq!(sol.satellites_used, sats.len());
+    assert!(sol.velocity_ecef_mps.distance(true_vel) < 1e-8);
+    assert!((sol.clock_drift_mps - true_clk_drift_mps).abs() < 1e-8);
+    assert!((sol.clock_drift_s_per_s() - true_clk_drift_mps / SPEED_OF_LIGHT).abs() < 1e-16);
+    for &res in &sol.residuals_mps {
+        assert!(res.abs() < 1e-8);
+    }
+
+    let enu = sol.velocity_enu_at_ecef(oslo_ecef).unwrap();
+    assert!((enu.speed_3d_mps() - true_vel.norm()).abs() < 1e-8);
+
+    // Without Sagnac correction, the residual bias should be small but strictly non-zero (~mm/s).
+    let no_sagnac = DopplerConfig { use_sagnac: false, ..DopplerConfig::full() };
+    let sol_no_sagnac = solve_doppler_velocity(&sats, &dopplers_hz, oslo_ecef, &no_sagnac).unwrap();
+    let diff_mps = sol_no_sagnac.velocity_ecef_mps.distance(true_vel);
+    assert!(diff_mps > 1e-4 && diff_mps < 0.1, "unexpected Sagnac delta: {diff_mps} m/s");
+}
+
+#[test]
+fn regression_doppler_solve_epoch_velocity_filters_missing_and_low_el() {
+    let oslo_geo = Geodetic::from_degrees(59.7366, 10.3679, 250.0);
+    let oslo_ecef = geodetic_to_ecef(oslo_geo).unwrap();
+    let t0 = GpsTime::new(2450, 0.0).unwrap();
+    let true_vel = Vec3::new(-1.4, 2.2, 0.5);
+    let true_clk_drift_mps = -42.5;
+    let omega_over_c = OMEGA_EARTH / SPEED_OF_LIGHT;
+
+    let orbit_angles: [(f64, f64); 12] = [
+        (0.0, 50.0), (60.0, 70.0), (120.0, 60.0), (180.0, 80.0),
+        (240.0, 40.0), (300.0, 65.0), (30.0, 10.0), (90.0, 15.0),
+        (150.0, 120.0), (210.0, 110.0), (270.0, 130.0), (330.0, 95.0),
+    ];
+    let ephemerides: Vec<GpsEphemeris> = orbit_angles
+        .iter()
+        .enumerate()
+        .map(|(idx, &(omega0_deg, m0_deg))| GpsEphemeris {
+            prn: (idx + 1) as u8,
+            satellite_health: 0,
+            toc: t0,
+            af0: 0.0,
+            af1: 1e-11,
+            af2: 0.0,
+            tgd: 0.0,
+            toe: t0,
+            sqrt_a: 5153.795_890_81,
+            e: 0.005,
+            m0: m0_deg.to_radians(),
+            omega: 0.0,
+            omega0: omega0_deg.to_radians(),
+            i0: 55.0_f64.to_radians(),
+            delta_n: 0.0,
+            omega_dot: 0.0,
+            idot: 0.0,
+            cuc: 0.0,
+            cus: 0.0,
+            crc: 0.0,
+            crs: 0.0,
+            cic: 0.0,
+            cis: 0.0,
+        })
+        .collect();
+
+    let mut observations = Vec::new();
+    let mut high_count = 0usize;
+    let mut dropped_one = false;
+
+    for eph in &ephemerides {
+        let mut pr = 22_000_000.0;
+        for _ in 0..3 {
+            let st = compute_satellite_state(eph, t0, pr).unwrap();
+            pr = st.pos_ecef.distance(oslo_ecef) - SPEED_OF_LIGHT * st.clock_bias_s;
+        }
+        let st = compute_satellite_state(eph, t0, pr).unwrap();
+        let look = compute_az_el(oslo_ecef, st.pos_ecef).unwrap();
+        let u = (st.pos_ecef - oslo_ecef).normalize().unwrap();
+        let sagnac = omega_over_c
+            * (st.vel_ecef.x * oslo_ecef.y + st.pos_ecef.x * true_vel.y
+                - st.vel_ecef.y * oslo_ecef.x - st.pos_ecef.y * true_vel.x);
+        let range_rate = u.dot(st.vel_ecef - true_vel)
+            + true_clk_drift_mps
+            - SPEED_OF_LIGHT * (st.clock_drift_s_per_s + st.relativistic_clock_drift_s_per_s)
+            + sagnac;
+        let doppler_hz = -range_rate / GPS_L1_WAVELENGTH_M;
+
+        if look.el_deg() >= 10.0 {
+            if !dropped_one {
+                dropped_one = true;
+                observations.push(SatelliteObservation {
+                    prn: eph.prn,
+                    pseudorange_c1c_m: pr,
+                    pseudorange_l2_m: None,
+                    doppler_d1c_hz: None,
+                    snr_s1c_dbhz: None,
+                });
+            } else {
+                high_count += 1;
+                observations.push(SatelliteObservation {
+                    prn: eph.prn,
+                    pseudorange_c1c_m: pr,
+                    pseudorange_l2_m: None,
+                    doppler_d1c_hz: Some(doppler_hz),
+                    snr_s1c_dbhz: None,
+                });
+            }
+        } else if look.el_deg() > 0.0 {
+            // Inject a gross Doppler outlier below the elevation mask.
+            observations.push(SatelliteObservation {
+                prn: eph.prn,
+                pseudorange_c1c_m: pr,
+                pseudorange_l2_m: None,
+                doppler_d1c_hz: Some(doppler_hz + 500.0),
+                snr_s1c_dbhz: None,
+            });
+        }
+    }
+
+    assert!(high_count >= 4);
+    let epoch = ObservationEpoch { time: t0, epoch_flag: 0, observations };
+    let sol = solve_epoch_velocity(&epoch, &ephemerides, oslo_ecef, &DopplerConfig::full()).unwrap();
+    assert_eq!(sol.satellites_used, high_count);
+    assert!(sol.velocity_ecef_mps.distance(true_vel) < 1e-8);
+    assert!((sol.clock_drift_mps - true_clk_drift_mps).abs() < 1e-8);
 }
