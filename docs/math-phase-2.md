@@ -1,10 +1,10 @@
-# Math: Phase 2
+# Phase 2 math
 
 Physical error models and Weighted Least Squares (WLS) built on top of Phase 1. With these corrections active, horizontal error typically drops below 1.5 meters (3D RMSE around 2 to 3 meters across tested stations worldwide).
 
 Constellation scope: focuses on GPS signals. In mixed multi-GNSS RINEX files, non-GPS records are skipped for now, with European Galileo planned in a later phase.
 
-## Methods & Theory Used
+## Methods
 
 - Sagnac effect via orthogonal `SO(3)` rotation `R_z(theta)` around Earth's spin axis
 - General/special relativistic orbital eccentricity clock correction (IS-GPS-200)
@@ -18,7 +18,7 @@ Constellation scope: focuses on GPS signals. In mixed multi-GNSS RINEX files, no
 
 ## Equations
 
-### 1. Sagnac Effect (Earth Rotation During Signal Flight)
+### Sagnac rotation
 
 During signal flight time $\tau = \rho / c \approx 70\ \mathrm{ms}$, the ECEF frame rotates eastward around the $Z$-axis by $\theta = \dot{\Omega}_e\,\tau$:
 
@@ -34,7 +34,7 @@ During signal flight time $\tau = \rho / c \approx 70\ \mathrm{ms}$, the ECEF fr
 \qquad \theta = \dot{\Omega}_e \frac{\rho}{c}
 ```
 
-### 2. Relativistic Eccentricity Clock Correction
+### Relativistic clock shift
 
 Elliptical GPS orbits induce a periodic clock shift added directly to $\delta t^s$:
 
@@ -42,7 +42,7 @@ Elliptical GPS orbits induce a periodic clock shift added directly to $\delta t^
 \Delta t_{\mathrm{rel}} = F\, e \sqrt{A} \sin E_k, \qquad F = -\frac{2\sqrt{\mu_{\mathrm{GPS}}}}{c^2} = -4.442807633 \times 10^{-10}\ \mathrm{s/\sqrt{m}}
 ```
 
-### 3. Saastamoinen Troposphere & Black-Eisner Mapping
+### Saastamoinen troposphere
 
 Neutral atmosphere delay computed from ISA pressure $p(h)$, temperature $T(h)$, and water vapor pressure $e_w(T)$:
 
@@ -54,7 +54,7 @@ Neutral atmosphere delay computed from ISA pressure $p(h)$, temperature $T(h)$, 
 T_{\mathrm{tropo}}(\mathrm{el}) = \mathrm{ZTD} \cdot \frac{1.001}{\sqrt{0.002001 + \sin^2(\mathrm{el})}}
 ```
 
-### 4. Dual-Frequency Ionosphere-Free Combination (`L1` / `L2`)
+### Ionosphere-free combination
 
 First-order ionospheric delay and `T_GD` cancel in the difference form that avoids catastrophic cancellation in `f64`:
 
@@ -62,7 +62,7 @@ First-order ionospheric delay and `T_GD` cancel in the difference form that avoi
 P_{\mathrm{IF}} = \frac{f_1^2 P_1 - f_2^2 P_2}{f_1^2 - f_2^2} = P_1 + \frac{f_2^2}{f_1^2 - f_2^2}(P_1 - P_2)
 ```
 
-### 5. Elevation-Weighted Least Squares (WLS)
+### Elevation-weighted least squares
 
 Introducing a weighted inner product $\langle \mathbf{u}, \mathbf{v} \rangle_W = \mathbf{u}^T W \mathbf{v}$ with diagonal weights $W = \mathrm{diag}(w_1, \dots, w_m)$ yields the weighted normal equations:
 

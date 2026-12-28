@@ -21,7 +21,7 @@ Early version of the HTML dashboard:
 | :---: | :---: |
 | ![3D Orbital Geometry above Oslo](assets/1.png) | ![Oslo ENU Validation Telemetry](assets/2.png) |
 
-## Quick Start
+## Quick start
 
 Two-hour samples for `OSLS` (Oslo), `ALIC` (Alice Springs), and `CAS1` (Casey Station) are included in `data/samples/`. Run Oslo with defaults:
 
@@ -50,14 +50,14 @@ cargo run --release -- CAS1 --ablation  # Casey Station, Antarctica
 | `--ref-xyz <X,Y,Z>` | Override reference ECEF coordinates [m]. |
 | `--no-open` | Skip opening the HTML report in the browser. |
 
-## Docs
+## Documentation
 
 - [How to Download or Create Test Data](docs/how-to-get-test-data.md)
 - [Testing Architecture](docs/testing.md)
 - [Math: Phase 1](docs/math-phase-1.md)
 - [Math: Phase 2](docs/math-phase-2.md)
 
-## Roadmap
+## Phases
 
 - ✅ Phase 1: bare GPS L1 SPP, RINEX parser, Kepler orbits, Gauss-Newton LS, WGS84/ENU, DOP, HTML viewer.
 - ✅ Phase 2: Sagnac rotation, relativity, Saastamoinen troposphere, `L1`/`L2` Ionosphere-Free, elevation WLS, `--ablation`.
