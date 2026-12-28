@@ -19,7 +19,7 @@ use crate::constants::{
 };
 use crate::coords::{compute_az_el, ecef_to_geodetic};
 use crate::corrections::{apply_sagnac_rotation, ionosphere_free_pseudorange};
-use crate::doppler::doppler_to_range_rate_mps;
+use crate::doppler::{doppler_to_range_rate_mps, VelocitySolution};
 use crate::orbit::{compute_satellite_state, select_ephemeris, GpsEphemeris};
 use crate::rinex::ObservationEpoch;
 use crate::time::GpsTime;
@@ -108,8 +108,30 @@ pub struct EkfConfig {
 }
 
 impl EkfConfig {
-    /// Default parameters for a geodetic static or low-dynamic GPS receiver.
-    pub fn geodetic() -> Self {
+    /// Preset for a stationary receiver with dual-frequency observations when available.
+    pub fn static_receiver() -> Self {
+        Self {
+            elevation_mask_deg: DEFAULT_ELEVATION_MASK_DEG,
+            use_sagnac: true,
+            use_relativity: true,
+            use_troposphere: true,
+            use_ionosphere_free: true,
+            use_doppler: true,
+            use_elevation_weights: true,
+            accel_psd_m2_per_s3: 0.0,
+            clock_bias_psd_m2_per_s: 0.05,
+            clock_drift_psd_m2_per_s3: 0.01,
+            pseudorange_sigma_m: 3.0,
+            doppler_sigma_mps: 0.10,
+            init_pos_sigma_m: 15.0,
+            init_vel_sigma_mps: 5.0,
+            init_clock_bias_sigma_m: 30.0,
+            init_clock_drift_sigma_mps: 10.0,
+        }
+    }
+
+    /// Preset for a moving receiver using constant-velocity kinematics.
+    pub fn dynamic() -> Self {
         Self {
             elevation_mask_deg: DEFAULT_ELEVATION_MASK_DEG,
             use_sagnac: true,
@@ -122,7 +144,7 @@ impl EkfConfig {
             clock_bias_psd_m2_per_s: 0.05,
             clock_drift_psd_m2_per_s3: 0.01,
             pseudorange_sigma_m: 3.0,
-            doppler_sigma_mps: 0.10,
+            doppler_sigma_mps: 0.15,
             init_pos_sigma_m: 15.0,
             init_vel_sigma_mps: 5.0,
             init_clock_bias_sigma_m: 30.0,
@@ -178,7 +200,7 @@ impl EkfConfig {
 
 impl Default for EkfConfig {
     fn default() -> Self {
-        Self::geodetic()
+        Self::static_receiver()
     }
 }
 
@@ -193,6 +215,7 @@ pub struct EkfEpochOutput {
     pub covariance: [[f64; EKF_STATE_DIM]; EKF_STATE_DIM],
     pub pseudoranges_used: usize,
     pub dopplers_used: usize,
+    pub rejected_observations: usize,
     pub pr_residuals_m: Vec<f64>,
     pub doppler_residuals_mps: Vec<f64>,
 }
@@ -284,6 +307,23 @@ impl Ekf {
             Vec3::zero(),
             solution.clock_bias_m,
             0.0,
+            initial_time,
+            config,
+        )
+    }
+
+    /// Initializes the EKF from converged SPP position and Doppler velocity solutions.
+    pub fn from_spp_and_doppler(
+        spp: &EpochSolution,
+        doppler: &VelocitySolution,
+        initial_time: GpsTime,
+        config: EkfConfig,
+    ) -> Result<Self, EkfError> {
+        Self::new(
+            spp.pos_ecef,
+            doppler.velocity_ecef_mps,
+            spp.clock_bias_m,
+            doppler.clock_drift_mps,
             initial_time,
             config,
         )
@@ -501,18 +541,23 @@ impl Ekf {
 
         let mut pseudoranges_used = 0usize;
         let mut dopplers_used = 0usize;
+        let mut rejected_observations = 0usize;
         let mut pr_residuals_m = Vec::with_capacity(epoch.observations.len());
         let mut doppler_residuals_mps = Vec::with_capacity(epoch.observations.len());
 
         for obs in &epoch.observations {
             let Some(eph) = select_ephemeris(ephemerides, obs.prn, epoch.time) else {
+                rejected_observations += 1;
                 continue;
             };
             let (meas_pr_m, if_used) = if candidate.config.use_ionosphere_free {
                 if let Some(l2_m) = obs.pseudorange_l2_m {
                     match ionosphere_free_pseudorange(obs.pseudorange_c1c_m, l2_m) {
                         Ok(p_if) => (p_if, true),
-                        Err(_) => continue,
+                        Err(_) => {
+                            rejected_observations += 1;
+                            continue;
+                        }
                     }
                 } else {
                     (obs.pseudorange_c1c_m, false)
@@ -522,42 +567,52 @@ impl Ekf {
             };
 
             let Ok(sat) = compute_satellite_state(eph, epoch.time, meas_pr_m) else {
+                rejected_observations += 1;
                 continue;
             };
 
             let rx_pos = candidate.position_ecef_m();
-            let Ok(look) = compute_az_el(rx_pos, sat.pos_ecef) else {
+            let sat_pos_pr = if candidate.config.use_sagnac {
+                let travel_time_s = (sat.pos_ecef - rx_pos).norm() / SPEED_OF_LIGHT;
+                match apply_sagnac_rotation(sat.pos_ecef, travel_time_s) {
+                    Ok(rotated) => rotated,
+                    Err(_) => {
+                        rejected_observations += 1;
+                        continue;
+                    }
+                }
+            } else {
+                sat.pos_ecef
+            };
+
+            let Ok(look) = compute_az_el(rx_pos, sat_pos_pr) else {
+                rejected_observations += 1;
                 continue;
             };
             if candidate.config.elevation_mask_deg > 0.0
                 && look.el_deg() < candidate.config.elevation_mask_deg
             {
+                rejected_observations += 1;
                 continue;
             }
 
             let weight = if candidate.config.use_elevation_weights {
                 match elevation_weight(look.el_rad.max(0.0)) {
                     Ok(w) => w,
-                    Err(_) => continue,
+                    Err(_) => {
+                        rejected_observations += 1;
+                        continue;
+                    }
                 }
             } else {
                 1.0
             };
 
             // Pseudorange update.
-            let sat_pos_pr = if candidate.config.use_sagnac {
-                let travel_time_s = (sat.pos_ecef - rx_pos).norm() / SPEED_OF_LIGHT;
-                match apply_sagnac_rotation(sat.pos_ecef, travel_time_s) {
-                    Ok(rotated) => rotated,
-                    Err(_) => continue,
-                }
-            } else {
-                sat.pos_ecef
-            };
-
             let diff = sat_pos_pr - rx_pos;
             let rho = diff.norm();
             if !rho.is_finite() || rho < 1.0 {
+                rejected_observations += 1;
                 continue;
             }
             let ux = diff.x / rho;
@@ -566,11 +621,15 @@ impl Ekf {
 
             let tropo_m = if candidate.config.use_troposphere {
                 let Ok(rx_geo) = ecef_to_geodetic(rx_pos) else {
+                    rejected_observations += 1;
                     continue;
                 };
                 match saastamoinen_delay(rx_geo, look.el_rad.max(0.0)) {
                     Ok(delay) => delay,
-                    Err(_) => continue,
+                    Err(_) => {
+                        rejected_observations += 1;
+                        continue;
+                    }
                 }
             } else {
                 0.0
@@ -598,13 +657,17 @@ impl Ekf {
                     let range_rate_meas_mps =
                         match doppler_to_range_rate_mps(doppler_hz, GPS_L1_WAVELENGTH_M) {
                             Ok(v) => v,
-                            Err(_) => continue,
+                            Err(_) => {
+                                rejected_observations += 1;
+                                continue;
+                            }
                         };
                     let rx_pos = candidate.position_ecef_m();
                     let rx_vel = candidate.velocity_ecef_mps();
                     let d_los = sat.pos_ecef - rx_pos;
                     let d_rho = d_los.norm();
                     if !d_rho.is_finite() || d_rho < 1.0 {
+                        rejected_observations += 1;
                         continue;
                     }
                     let d_ux = d_los.x / d_rho;
@@ -675,6 +738,7 @@ impl Ekf {
             covariance: self.covariance,
             pseudoranges_used,
             dopplers_used,
+            rejected_observations,
             pr_residuals_m,
             doppler_residuals_mps,
         })
