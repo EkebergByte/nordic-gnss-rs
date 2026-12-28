@@ -13,7 +13,7 @@ Archives:
 
 ### Ready-to-Download Bundles
 
-Each bundle pairs a 24-hour station observation file with its matching `BRDC` orbit file.
+Each bundle pairs a 24-hour station observation file with its matching `BRDC` orbit file. Save both files to `data/raw/` with their original filenames.
 
 #### 1. Europe — `WTZR` Wettzell, Germany — Tuesday, 2026-12-01, DOY 335
 - Station: https://igs.bkg.bund.de/root_ftp/IGS/obs/2026/335/WTZR00DEU_R_20263350000_01D_30S_MO.crx.gz
