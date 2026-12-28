@@ -1,10 +1,4 @@
-//! CLI entry point for `nordic-gnss` (Phase 1 bare SPP & Phase 2 full physics WLS).
-//!
-//! Quick Start:
-//!   cargo run --release                    # Oslo (OSLS), Phase 2 full physics (default)
-//!   cargo run --release -- OSLS --v1       # Phase 1 bare GPS L1 SPP
-//!   cargo run --release -- OSLS --v2       # Phase 2 full physics WLS (L1/L2)
-//!   cargo run --release -- OSLS --ablation # Full 6-step Phase 1 -> Phase 2 ablation table
+//! CLI entry point for `nordic-gnss`.
 
 use std::env;
 use std::fs;
@@ -45,8 +39,8 @@ struct CliArgs {
 
 fn print_usage() {
     eprintln!(
-        "nordic-gnss v{ver} — Deterministic GPS/GNSS Positioning Engine (Pure Rust)\n\n\
-         Quick Start (zero arguments needed — runs Oslo Phase 2 by default):\n  \
+        "nordic-gnss v{ver} - GPS/GNSS Positioning Engine\n\n\
+         Quick Start:\n  \
          cargo run --release                    # Oslo (OSLS), Phase 2 full physics WLS\n  \
          cargo run --release -- OSLS --v1       # Phase 1: bare GPS L1 SPP\n  \
          cargo run --release -- OSLS --v2       # Phase 2: Sagnac + Einstein + Tropo + Iono-Free L1/L2 + WLS\n  \

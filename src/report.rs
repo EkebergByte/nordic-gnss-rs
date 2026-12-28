@@ -1,8 +1,4 @@
-//! Standalone interactive 3D HTML telemetry report generator for `nordic-gnss`.
-//!
-//! Styled as a minimal, hairline-grid scientific telemetry sheet (zero rounded SaaS cards
-//! or pill badges) paired with a true-scale Three.js 3D Earth and camera-distance-scaled
-//! pinpoint markers for the ground station and orbiting GPS satellites.
+//! Standalone HTML report generator with a Three.js 3D globe and ENU error plots.
 
 use std::fmt::Write as FmtWrite;
 use std::fs;

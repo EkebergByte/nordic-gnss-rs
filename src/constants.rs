@@ -1,7 +1,4 @@
-//! Physical, orbital, geodetic, and numerical constants for Phase 1 (WGS84 & IS-GPS-200).
-//!
-//! Keeping every physical constant and solver tolerance in one place avoids
-//! scattered magic numbers and ensures deterministic reproducibility.
+//! Physical, orbital, geodetic, and solver constants (WGS84 and IS-GPS-200).
 
 // ---------------------------------------------------------------------------
 // Fundamental physical & GPS time constants
@@ -74,7 +71,7 @@ pub const WGS84_B: f64 = WGS84_A * (1.0 - WGS84_F);
 pub const WGS84_E2: f64 = WGS84_F * (2.0 - WGS84_F);
 
 // ---------------------------------------------------------------------------
-// Numerical tolerances & Phase 1 solver limits
+// Numerical tolerances and solver limits
 // ---------------------------------------------------------------------------
 
 /// Convergence threshold for Newton-Raphson solution of Kepler's equation [rad].

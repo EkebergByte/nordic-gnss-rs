@@ -1,11 +1,4 @@
-//! RINEX 3.04 parser for observation (`.obs` / `.rnx`) and GPS navigation (`.nav` / `.rnx`) files.
-//!
-//! Follows the official IGS / RTCM-SC104 RINEX Version 3.04 specification:
-//! - Observation files: extracts `APPROX POSITION XYZ`, multi-line `SYS / # / OBS TYPES`
-//!   for GPS (`G`), and per-epoch L1 code pseudoranges (`C1C`).
-//! - Navigation files: extracts 8-line GPS (`G`) broadcast ephemerides into [`GpsEphemeris`]
-//!   while safely skipping other constellations in multi-GNSS `BRDC` files (`E/C/J/I` = 8 lines,
-//!   `R/S` = 4 lines).
+//! RINEX 3.x/4.x observation parser and RINEX 3.x GPS navigation parser.
 
 use std::error::Error;
 use std::fmt;
