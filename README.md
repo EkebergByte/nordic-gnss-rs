@@ -33,7 +33,7 @@ The engine is built incrementally in 5 modular phases, moving from bare single-f
 
 ## Visual Output
 
-Running the CLI generates and opens a standalone dark-mode HTML telemetry report with a true-scale 3D Three.js Earth (approx. 20,200 km GPS orbital shell), ENU error series, and active satellite table. Click either image to view full resolution:
+Early version of the HTML dashboard (still rough and minimal):
 
 | True-Scale 3D Orbital Geometry (`OSLS`, Oslo) | Validation Telemetry & Active GPS Constellation |
 | :---: | :---: |
@@ -90,121 +90,12 @@ Full instructions for downloading public 24-hour RINEX station files and GPS bro
 
 ---
 
-## Phase 1 Mathematics: Bare GPS L1 SPP
+## Mathematics
 
-Phase 1 is the bare baseline solver: it computes single-epoch receiver positions from raw GPS L1 pseudoranges using pure geometry and broadcast orbital mechanics. Because this stage intentionally omits Earth rotation during signal flight, relativistic clock effects, tropospheric refraction, and ionospheric delay, positioning errors typically remain in the 20 to 35 meter range.
+Mathematical derivations, spaces, theorems, and equations are split into separate documents:
 
-### 1. Satellite Orbits & Clock (IS-GPS-200 & Newton-Raphson)
-Because GPS satellites move at approx. `3.9 km/s`, signal transmission time $t_{tx}$ is recovered by subtracting light travel time and the 2nd-order Taylor polynomial satellite clock model:
-
-```math
-t_{tx} = t_{rx} - \frac{P}{c} - \delta t^s, \qquad \delta t^s(t) = a_{f0} + a_{f1}(t - t_{oc}) + a_{f2}(t - t_{oc})^2
-```
-
-From elapsed ephemeris time $t_k = t_{tx} - t_{oe}$ and corrected mean motion $n = \sqrt{\mu_{\mathrm{GPS}} / A^3} + \Delta n$, the transcendental Kepler equation is solved for eccentric anomaly $E_k$ via quadratically convergent Newton-Raphson iteration:
-
-```math
-E^{(j+1)} = E^{(j)} - \frac{E^{(j)} - e\sin E^{(j)} - M_k}{1 - e\cos E^{(j)}}, \qquad M_k = M_0 + n t_k
-```
-
-True anomaly $\nu_k$ is combined with second-harmonic gravitational perturbations $(\delta u_k, \delta r_k, \delta i_k)$ and rotated into Earth-Centered Earth-Fixed (ECEF) coordinates:
-
-```math
-\nu_k = \mathrm{atan2}\left(\sqrt{1 - e^2}\sin E_k,\; \cos E_k - e\right), \qquad \Omega_k = \Omega_0 + (\dot{\Omega} - \dot{\Omega}_e) t_k - \dot{\Omega}_e t_{oe}
-```
-
-### 2. Nonlinear Gauss-Newton Least Squares in ECEF
-For $m \ge 4$ satellites, we estimate $\mathbf{x} = [x_r, y_r, z_r, c\,\delta t_r]^T \in \mathbb{R}^4$ by linearizing the pseudorange equations $\tilde{P}_i = \rho_i(\mathbf{r}) + b + \varepsilon_i$ (where $\tilde{P}_i = P_i + c\,\delta t^s_i$) around the current iterate via a 1st-order Taylor expansion (Jacobian design matrix $H$):
-
-```math
-H = \begin{bmatrix}
--\frac{X_{s,1} - x_r}{\rho_1} & -\frac{Y_{s,1} - y_r}{\rho_1} & -\frac{Z_{s,1} - z_r}{\rho_1} & 1 \\
-\vdots & \vdots & \vdots & \vdots \\
--\frac{X_{s,m} - x_r}{\rho_m} & -\frac{Y_{s,m} - y_r}{\rho_m} & -\frac{Z_{s,m} - z_r}{\rho_m} & 1
-\end{bmatrix} \in \mathbb{R}^{m \times 4}
-```
-
-Viewing $H : \mathbb{R}^4 \to \mathbb{R}^m$ as a linear map between finite-dimensional Hilbert spaces, a unique least-squares update exists when $H$ is injective ($\mathrm{rank}(H) = 4$). The orthogonal projection of the residual vector $\Delta\mathbf{y}$ onto $\mathrm{im}(H)$ yields the normal equations:
-
-```math
-(H^T H)\,\Delta\mathbf{x} = H^T \Delta\mathbf{y}, \qquad \mathbf{x}^{(k+1)} = \mathbf{x}^{(k)} + \Delta\mathbf{x}
-```
-
-solved via custom $4 \times 4$ Gauss-Jordan elimination with partial pivoting until $\lVert \Delta\mathbf{x} \rVert_2 < 10^{-4}\ \mathrm{m}$ (satisfying $H^T \mathbf{r}_{\mathrm{post}} = \mathbf{0}$ at convergence).
-
-### 3. WGS84 Geodesy, ENU Tangent Plane & DOP
-ECEF coordinates are converted to WGS84 $(\varphi, \lambda, h)$ via pole-safe fixed-point iteration and rotated into the local East-North-Up (ENU) tangent plane by an orthogonal matrix $R_{\mathrm{ENU}} \in SO(3)$:
-
-```math
-\varphi_{k+1} = \mathrm{atan2}\left(Z + e^2 N_k \sin\varphi_k,\; p\right), \qquad N_k = \frac{a}{\sqrt{1 - e^2 \sin^2\varphi_k}}
-```
-
-Propagating the geometric cofactor matrix $Q_{\mathrm{ECEF}} = (H^T H)^{-1}$ into ENU yields the dimensionless Dilution of Precision (DOP) multipliers:
-
-```math
-Q_{\mathrm{ENU}} = R_{\mathrm{ENU}}\, Q_{xyz}\, R_{\mathrm{ENU}}^T
-```
-
-```math
-\mathrm{HDOP} = \sqrt{q_{EE} + q_{NN}}, \quad \mathrm{VDOP} = \sqrt{q_{UU}}, \quad \mathrm{PDOP} = \sqrt{q_{EE} + q_{NN} + q_{UU}}, \quad \mathrm{GDOP} = \sqrt{\mathrm{PDOP}^2 + q_{tt}}
-```
-
----
-
-## Phase 2 Mathematics: Physics & Error Budget (WLS)
-
-Phase 2 adds five physical and statistical models on top of the Phase 1 solver, eliminating systematic errors from Earth rotation, relativity, and the atmosphere. With these corrections active, horizontal positioning error typically drops below 1.5 meters (with 3D RMSE around 2 to 3 meters across stations worldwide).
-
-Constellation scope: the engine currently focuses exclusively on GPS signals. When reading mixed multi-GNSS RINEX files, Russian (GLONASS) and Chinese (BeiDou) satellite records are intentionally skipped rather than used in the position solution. Support for European Galileo is planned for a later phase to form a trusted GPS + Galileo configuration suited for European and US applications.
-
-### 1. Sagnac Effect (Earth Rotation During Signal Flight)
-During the $\tau = \rho / c \approx 70\ \mathrm{ms}$ signal flight time, the ECEF frame rotates eastward around the $Z$-axis by $\theta = \dot{\Omega}_e\,\tau$. Satellite coordinates are rotated from transmission-time ECEF to reception-time ECEF via an orthogonal rotation $R_z(\theta) \in SO(3)$:
-
-```math
-\begin{bmatrix} X_s^{\mathrm{corr}} \\ Y_s^{\mathrm{corr}} \\ Z_s^{\mathrm{corr}} \end{bmatrix}
-=
-\begin{bmatrix}
-\cos\theta & \sin\theta & 0 \\
--\sin\theta & \cos\theta & 0 \\
-0 & 0 & 1
-\end{bmatrix}
-\begin{bmatrix} X_s \\ Y_s \\ Z_s \end{bmatrix},
-\qquad \theta = \dot{\Omega}_e \frac{\rho}{c}
-```
-
-### 2. Einstein Relativistic Eccentricity Correction
-Because GPS orbits are slightly elliptical ($e \approx 0.01$), gravitational potential and orbital speed vary periodically along each orbit, inducing a periodic clock shift (IS-GPS-200) added directly to $\delta t^s$:
-
-```math
-\Delta t_{\mathrm{rel}} = F\, e \sqrt{A} \sin E_k, \qquad F = -\frac{2\sqrt{\mu_{\mathrm{GPS}}}}{c^2} = -4.442807633 \times 10^{-10}\ \mathrm{s/\sqrt{m}}
-```
-
-### 3. Saastamoinen Tropospheric Delay & Black-Eisner Mapping
-Neutral atmosphere delay is modeled by integrating refractivity under hydrostatic equilibrium (dry air + polar water vapor dipole) with International Standard Atmosphere (ISA) pressure $p(h)$, temperature $T(h)$, and water vapor pressure $e_w(T)$, mapped from zenith to slant elevation $\mathrm{el}$:
-
-```math
-\mathrm{ZTD} = \frac{0.002277}{1 - 0.00266\cos(2\varphi) - 0.00028\,(h/1000)} \left(p + \left(\frac{1255}{T} + 0.05\right) e_w\right)
-```
-
-```math
-T_{\mathrm{tropo}}(\mathrm{el}) = \mathrm{ZTD} \cdot \frac{1.001}{\sqrt{0.002001 + \sin^2(\mathrm{el})}}
-```
-
-### 4. Dual-Frequency Ionosphere-Free Combination (GPS L1 / L2)
-Because the ionosphere is dispersive ($I(f) \propto 1/f^2$), combining GPS `L1` ($f_1 = 1575.42\ \mathrm{MHz}$, `C1C`) and `L2` ($f_2 = 1227.60\ \mathrm{MHz}$, `C2W`/`C2L`) cancels first-order ionospheric delay (and satellite hardware group delay `TGD`) exactly. Implemented in the cancellation-free difference form to preserve full `f64` mantissa precision:
-
-```math
-P_{\mathrm{IF}} = \frac{f_1^2 P_1 - f_2^2 P_2}{f_1^2 - f_2^2} = P_1 + \frac{f_2^2}{f_1^2 - f_2^2}(P_1 - P_2)
-```
-
-### 5. Elevation-Weighted Least Squares (WLS)
-Low-horizon satellites experience thicker atmosphere and stronger multipath. Introducing a weighted inner product $\langle \mathbf{u}, \mathbf{v} \rangle_W = \mathbf{u}^T W \mathbf{v}$ in $\mathbb{R}^m$ with diagonal weights $W = \mathrm{diag}(w_1, \dots, w_m)$ yields the weighted normal equations:
-
-```math
-(H^T W H)\,\Delta\mathbf{x} = H^T W \Delta\mathbf{y}, \qquad w_i = \max\!\left(\sin^2(\mathrm{el}_i),\; 10^{-4}\right)
-```
-
-while pure geometric DOP continues to be evaluated from the unweighted $(H^T H)^{-1}$.
+- [Math: Phase 1](docs/math-phase-1.md) — bare GPS L1 SPP (Kepler orbits, Newton-Raphson, Gauss-Newton LS, Jacobian matrix, Hilbert space projection, WGS84/ENU, DOP)
+- [Math: Phase 2](docs/math-phase-2.md) — physics & error budget (Sagnac `SO(3)` rotation, relativity, Saastamoinen troposphere, `L1`/`L2` Ionosphere-Free, Weighted Least Squares)
 
 ---
 
