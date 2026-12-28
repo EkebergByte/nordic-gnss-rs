@@ -84,29 +84,9 @@ Run `cargo run --release -- --help` to view all options:
 
 ---
 
-## How to Download Data
+## How to Download or Create Test Data
 
-No account or API key is required. Full 24-hour RINEX 3.04 files for hundreds of permanent stations worldwide are publicly available via HTTPS from the BKG GNSS Data Center:
-
-| Data Type | Archive URL (browse `YYYY/DDD/`, e.g. `2026/350/`) | Example Filename |
-| :--- | :--- | :--- |
-| European Stations (EPN): Oslo (`OSLS`), Tromsø (`TROM`), Warsaw (`JOZ2`), etc. | https://igs.bkg.bund.de/root_ftp/EUREF/obs/ | `OSLS00NOR_R_20263500000_01D_30S_MO.crx.gz` |
-| Global Stations (IGS): Australia (`ALIC`), Antarctica (`CAS1`, `MCM4`), Svalbard (`NYA2`), etc. | https://igs.bkg.bund.de/root_ftp/IGS/obs/ | `MCM400ATA_R_20263500000_01D_30S_MO.crx.gz` |
-| Global GPS Broadcast Orbits (`BRDC`): one file works for every station on Earth for that day | https://igs.bkg.bund.de/root_ftp/IGS/BRDC/ | `BRDC00IGS_R_20263500000_01D_MN.rnx.gz` |
-
-Setup in 3 steps:
-1. Pick any `YYYY/DDD/` folder and download two files from the same day into `data/raw/` (gitignored): one station observation file (`*_01D_30S_MO.crx.gz`) and one global broadcast navigation file (`BRDC00IGS_R_*_01D_MN.rnx.gz`).
-2. Decompress both files to plain `.rnx` (`.crx.gz` uses gzip + Hatanaka Compact RINEX; Python's `hatanaka` package unpacks both `.crx.gz` and `.rnx.gz` in one command):
-   ```bash
-   pip install hatanaka
-   python -c "import glob, hatanaka; [hatanaka.decompress_on_disk(f, delete=True) for f in glob.glob('data/raw/*.gz')]"
-   ```
-   Alternatively, use `gzip -d` followed by `crx2rnx` from RNXCMP.
-3. Run the engine with the 4-letter station code, or pass file paths directly:
-   ```bash
-   cargo run --release -- MCM4 --ablation
-   cargo run --release -- path/to/station.rnx path/to/brdc.rnx --v2 --out results.csv
-   ```
+Full instructions for downloading public 24-hour RINEX station files and GPS broadcast ephemerides (same day) or recording your own outdoor walk with Google GNSSLogger on Android are in [docs/how-to-get-test-data.md](docs/how-to-get-test-data.md).
 
 ---
 
