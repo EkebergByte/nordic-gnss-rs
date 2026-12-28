@@ -919,3 +919,139 @@ fn invariant_ekf_algebraic_axioms() {
         }
     }
 }
+
+#[test]
+fn invariant_solver_and_doppler_permutation_and_weight_scale() {
+    let mut rng = DeterministicRng::from_seed(0x9E37_79B9_2026_1228);
+    let rx_geo = Geodetic::from_degrees(59.9139, 10.7522, 50.0);
+    let rx_ecef = geodetic_to_ecef(rx_geo).unwrap();
+    let true_vel = Vec3::new(1.2, -2.1, 0.4);
+    let true_bias_m = 25.0;
+    let true_drift_mps = -0.3;
+    let spp_cfg = SolverConfig::phase2_full();
+    let dop_cfg = DopplerConfig::full();
+    let omega_over_c = OMEGA_EARTH / SPEED_OF_LIGHT;
+
+    for _ in 0..100 {
+        let count = 6 + rng.next_usize(5);
+        let mut sats = Vec::with_capacity(count);
+        for i in 0..count {
+            let az = rng.next_range_f64(0.0, 360.0);
+            let el = rng.next_range_f64(12.0, 85.0);
+            let range = rng.next_range_f64(20_000_000.0, 25_000_000.0);
+            let mut s = satellite_at_az_el((i + 1) as u8, rx_geo, rx_ecef, az, el, range, 1e-4);
+            s.vel_ecef = Vec3::new(
+                rng.next_range_f64(-3500.0, 3500.0),
+                rng.next_range_f64(-3500.0, 3500.0),
+                rng.next_range_f64(-3500.0, 3500.0),
+            );
+            sats.push(s);
+        }
+
+        let pseudoranges: Vec<f64> = sats
+            .iter()
+            .map(|s| {
+                let travel = s.pos_ecef.distance(rx_ecef) / SPEED_OF_LIGHT;
+                let rot = apply_sagnac_rotation(s.pos_ecef, travel).unwrap();
+                let look = compute_az_el(rx_ecef, rot).unwrap();
+                let tropo = saastamoinen_delay(rx_geo, look.el_rad.max(0.0)).unwrap();
+                rot.distance(rx_ecef) + true_bias_m - SPEED_OF_LIGHT * s.clock_bias_s
+                    + tropo
+                    + rng.next_range_f64(-1.0, 1.0)
+            })
+            .collect();
+
+        let dopplers: Vec<f64> = sats
+            .iter()
+            .map(|s| {
+                let u = (s.pos_ecef - rx_ecef).normalize().unwrap();
+                let sagnac = omega_over_c
+                    * (s.vel_ecef.x * rx_ecef.y + s.pos_ecef.x * true_vel.y
+                        - s.vel_ecef.y * rx_ecef.x
+                        - s.pos_ecef.y * true_vel.x);
+                let rr = u.dot(s.vel_ecef - true_vel) + true_drift_mps
+                    - SPEED_OF_LIGHT * (s.clock_drift_s_per_s + s.relativistic_clock_drift_s_per_s)
+                    + sagnac
+                    + rng.next_range_f64(-0.05, 0.05);
+                -rr / GPS_L1_WAVELENGTH_M
+            })
+            .collect();
+
+        let (Ok(spp_a), Ok(dop_a)) = (
+            solve_single_point_positioning_with_config(&sats, &pseudoranges, &spp_cfg),
+            solve_doppler_velocity(&sats, &dopplers, rx_ecef, &dop_cfg),
+        ) else {
+            continue;
+        };
+
+        // Fisher-Yates shuffle.
+        let mut order: Vec<usize> = (0..count).collect();
+        for i in (1..count).rev() {
+            let j = rng.next_usize(i + 1);
+            order.swap(i, j);
+        }
+        let sats_p: Vec<SatelliteState> = order.iter().map(|&i| sats[i]).collect();
+        let pr_p: Vec<f64> = order.iter().map(|&i| pseudoranges[i]).collect();
+        let dop_p: Vec<f64> = order.iter().map(|&i| dopplers[i]).collect();
+
+        let spp_b = solve_single_point_positioning_with_config(&sats_p, &pr_p, &spp_cfg).unwrap();
+        let dop_b = solve_doppler_velocity(&sats_p, &dop_p, rx_ecef, &dop_cfg).unwrap();
+
+        assert!(spp_a.pos_ecef.distance(spp_b.pos_ecef) < 1e-6);
+        assert!((spp_a.clock_bias_m - spp_b.clock_bias_m).abs() < 1e-6);
+        assert!(dop_a.velocity_ecef_mps.distance(dop_b.velocity_ecef_mps) < 1e-9);
+        assert!((dop_a.clock_drift_mps - dop_b.clock_drift_mps).abs() < 1e-9);
+        for r in 0..4 {
+            for c in 0..4 {
+                assert!((spp_a.q_ecef[r][c] - spp_b.q_ecef[r][c]).abs() < 1e-9);
+                assert!((dop_a.q_ecef[r][c] - dop_b.q_ecef[r][c]).abs() < 1e-9);
+            }
+        }
+    }
+
+    // WLS weight scale invariance: scaling W by alpha > 0 leaves x_hat unchanged.
+    for _ in 0..100 {
+        let m = 6;
+        let mut rows = Vec::with_capacity(m);
+        let mut y = Vec::with_capacity(m);
+        let mut w = Vec::with_capacity(m);
+        for _ in 0..m {
+            rows.push([
+                rng.next_range_f64(-1.0, 1.0),
+                rng.next_range_f64(-1.0, 1.0),
+                rng.next_range_f64(-1.0, 1.0),
+                1.0,
+            ]);
+            y.push(rng.next_range_f64(-50.0, 50.0));
+            w.push(rng.next_range_f64(0.05, 1.0));
+        }
+        let solve_wls = |scale: f64| -> Option<[f64; 4]> {
+            let mut n = [[0.0_f64; 4]; 4];
+            let mut rhs = [0.0_f64; 4];
+            for i in 0..m {
+                let wi = scale * w[i];
+                for r in 0..4 {
+                    rhs[r] += wi * rows[i][r] * y[i];
+                    for c in 0..4 {
+                        n[r][c] += wi * rows[i][r] * rows[i][c];
+                    }
+                }
+            }
+            let inv = invert_4x4(n).ok()?;
+            let mut x = [0.0_f64; 4];
+            for r in 0..4 {
+                for c in 0..4 {
+                    x[r] += inv[r][c] * rhs[c];
+                }
+            }
+            Some(x)
+        };
+        let alpha = 10.0_f64.powf(rng.next_range_f64(-3.0, 3.0));
+        if let (Some(x1), Some(x2)) = (solve_wls(1.0), solve_wls(alpha)) {
+            for i in 0..4 {
+                let tol = 1e-8 * x1[i].abs().max(1.0);
+                assert!((x1[i] - x2[i]).abs() <= tol);
+            }
+        }
+    }
+}

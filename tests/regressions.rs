@@ -4,7 +4,7 @@ mod common;
 
 use std::f64::consts::{FRAC_PI_2, PI, TAU};
 
-use common::satellite_at_az_el;
+use common::{satellite_at_az_el, synthetic_ephemeris_constellation};
 use nordic_gnss::constants::{
     GPS_L1_FREQ_HZ, GPS_L1_WAVELENGTH_M, GPS_L2_FREQ_HZ, HALF_WEEK_SECONDS, MU_GPS, OMEGA_EARTH,
     RELATIVITY_F, SECONDS_PER_WEEK, SPEED_OF_LIGHT, WGS84_A, WGS84_B, WGS84_E2,
@@ -1631,49 +1631,12 @@ fn regression_ekf_transactional_rollback_on_failed_epoch() {
     assert_eq!(ekf, before);
 }
 
-fn test_ekf_constellation(t0: GpsTime) -> Vec<GpsEphemeris> {
-    let orbit_angles: [(f64, f64); 12] = [
-        (0.0, 50.0), (60.0, 70.0), (120.0, 60.0), (180.0, 80.0),
-        (240.0, 40.0), (300.0, 65.0), (30.0, 10.0), (90.0, 15.0),
-        (150.0, 120.0), (210.0, 110.0), (270.0, 130.0), (330.0, 95.0),
-    ];
-    orbit_angles
-        .iter()
-        .enumerate()
-        .map(|(idx, &(omega0_deg, m0_deg))| GpsEphemeris {
-            prn: (idx + 1) as u8,
-            satellite_health: 0,
-            toc: t0,
-            af0: 0.0,
-            af1: 1e-11,
-            af2: 0.0,
-            tgd: 0.0,
-            toe: t0,
-            sqrt_a: 5153.795_890_81,
-            e: 0.005,
-            m0: m0_deg.to_radians(),
-            omega: 0.0,
-            omega0: omega0_deg.to_radians(),
-            i0: 55.0_f64.to_radians(),
-            delta_n: 0.0,
-            omega_dot: 0.0,
-            idot: 0.0,
-            cuc: 0.0,
-            cus: 0.0,
-            crc: 0.0,
-            crs: 0.0,
-            cic: 0.0,
-            cis: 0.0,
-        })
-        .collect()
-}
-
 #[test]
 fn regression_ekf_missing_d1c_and_missing_l2() {
     let oslo_geo = Geodetic::from_degrees(59.9139, 10.7522, 50.0);
     let oslo_ecef = geodetic_to_ecef(oslo_geo).unwrap();
     let t0 = GpsTime::from_parts(2450, 10_000, 0.0).unwrap();
-    let ephemerides = test_ekf_constellation(t0);
+    let ephemerides = synthetic_ephemeris_constellation(t0);
     let mut observations = Vec::new();
 
     for eph in &ephemerides {
@@ -1721,7 +1684,7 @@ fn regression_ekf_from_spp_and_doppler() {
     let true_bias_m = 42.0;
     let true_drift_mps = -0.35;
     let t0 = GpsTime::from_parts(2450, 10_000, 0.0).unwrap();
-    let ephemerides = test_ekf_constellation(t0);
+    let ephemerides = synthetic_ephemeris_constellation(t0);
     let mut observations = Vec::new();
 
     for eph in &ephemerides {
