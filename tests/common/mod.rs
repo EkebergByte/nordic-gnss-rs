@@ -1,0 +1,117 @@
+//! Shared deterministic RNG and synthetic geometry helpers for integration tests.
+
+#![allow(dead_code)]
+
+use nordic_gnss::coords::enu_rotation_matrix;
+use nordic_gnss::types::{Geodetic, SatelliteState, Vec3};
+
+/// Deterministic 256-bit PRNG (`Xoshiro256++`) for reproducible property testing and fuzzing.
+#[derive(Debug, Clone)]
+pub struct DeterministicRng {
+    state: [u64; 4],
+}
+
+impl DeterministicRng {
+    /// Creates a new generator from a 64-bit seed using `SplitMix64` state expansion.
+    pub fn from_seed(mut seed: u64) -> Self {
+        let mut next_splitmix = || {
+            seed = seed.wrapping_add(0x9E37_79B9_7F4A_7C15);
+            let mut z = seed;
+            z = (z ^ (z >> 30)).wrapping_mul(0xBF58_476D_1CE4_E5B9);
+            z = (z ^ (z >> 27)).wrapping_mul(0x94D0_49BB_1331_11EB);
+            z ^ (z >> 31)
+        };
+        Self {
+            state: [
+                next_splitmix(),
+                next_splitmix(),
+                next_splitmix(),
+                next_splitmix(),
+            ],
+        }
+    }
+
+    /// Generates the next 64-bit unsigned integer.
+    pub fn next_u64(&mut self) -> u64 {
+        let result = self.state[0]
+            .wrapping_add(self.state[3])
+            .rotate_left(23)
+            .wrapping_add(self.state[0]);
+
+        let t = self.state[1] << 17;
+        self.state[2] ^= self.state[0];
+        self.state[3] ^= self.state[1];
+        self.state[1] ^= self.state[2];
+        self.state[0] ^= self.state[3];
+        self.state[2] ^= t;
+        self.state[3] = self.state[3].rotate_left(45);
+        result
+    }
+
+    /// Generates a uniform `f64` in `[0.0, 1.0)` with full 53-bit mantissa precision.
+    pub fn next_unit_f64(&mut self) -> f64 {
+        (self.next_u64() >> 11) as f64 * (1.0 / ((1_u64 << 53) as f64))
+    }
+
+    /// Generates a uniform `f64` in `[min, max)`.
+    pub fn next_range_f64(&mut self, min: f64, max: f64) -> f64 {
+        min + (max - min) * self.next_unit_f64()
+    }
+
+    /// Generates a uniform `usize` in `0..upper` (panics if `upper == 0`).
+    pub fn next_usize(&mut self, upper: usize) -> usize {
+        (self.next_u64() as usize) % upper
+    }
+
+    /// Samples uniformly across `[min, max]` 50% of the time, and within `±eps` around
+    /// a randomly chosen point from `critical_points` (clamped to `[min, max]`) 50% of the time.
+    pub fn next_biased_f64(
+        &mut self,
+        min: f64,
+        max: f64,
+        critical_points: &[f64],
+        eps: f64,
+    ) -> f64 {
+        if critical_points.is_empty() || (self.next_u64() & 1) == 0 {
+            return self.next_range_f64(min, max);
+        }
+        let center = critical_points[self.next_usize(critical_points.len())];
+        let lo = (center - eps).max(min);
+        let hi = (center + eps).min(max);
+        self.next_range_f64(lo, hi)
+    }
+}
+
+/// Places a synthetic GPS satellite at a given azimuth/elevation [deg] and slant range [m]
+/// relative to a receiver on Earth's surface.
+pub fn satellite_at_az_el(
+    prn: u8,
+    rx_geo: Geodetic,
+    rx_ecef: Vec3,
+    az_deg: f64,
+    el_deg: f64,
+    range_m: f64,
+    clock_bias_s: f64,
+) -> SatelliteState {
+    let r = enu_rotation_matrix(rx_geo.lat_rad, rx_geo.lon_rad);
+    let e_hat = Vec3::new(r[0][0], r[0][1], r[0][2]);
+    let n_hat = Vec3::new(r[1][0], r[1][1], r[1][2]);
+    let u_hat = Vec3::new(r[2][0], r[2][1], r[2][2]);
+
+    let az = az_deg.to_radians();
+    let el = el_deg.to_radians();
+    let los_unit = e_hat.scale(el.cos() * az.sin())
+        + n_hat.scale(el.cos() * az.cos())
+        + u_hat.scale(el.sin());
+
+    SatelliteState {
+        prn,
+        pos_ecef: rx_ecef + los_unit.scale(range_m),
+        vel_ecef: Vec3::zero(),
+        clock_bias_s,
+        clock_drift_s_per_s: 0.0,
+        relativistic_clock_s: 0.0,
+        relativistic_clock_drift_s_per_s: 0.0,
+        tgd_s: 0.0,
+    }
+}
