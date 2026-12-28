@@ -6,12 +6,9 @@ The repository includes small 2-hour sample files in `data/samples/` for Oslo (`
 
 No account or API key is required. Full 24-hour RINEX observation files and GPS broadcast ephemerides are publicly available over HTTPS from the BKG GNSS Data Center. Inside each archive, open a date folder formatted as `YYYY/DDD/` (day of year, for example `2026/350/`).
 
-- European stations (EPN) — e.g. Oslo (`OSLS`), Tromsø (`TROM`), Warsaw (`JOZ2`):
-  https://igs.bkg.bund.de/root_ftp/EUREF/obs/
-- Global stations (IGS) — e.g. Australia (`ALIC`), Antarctica (`CAS1`, `MCM4`), Svalbard (`NYA2`):
-  https://igs.bkg.bund.de/root_ftp/IGS/obs/
-- GPS broadcast ephemerides (`BRDC`) — one global file works for every station on Earth for that day:
-  https://igs.bkg.bund.de/root_ftp/IGS/BRDC/
+- European stations (EPN): https://igs.bkg.bund.de/root_ftp/EUREF/obs/
+- Global stations (IGS): https://igs.bkg.bund.de/root_ftp/IGS/obs/
+- GPS broadcast ephemerides (`BRDC`): https://igs.bkg.bund.de/root_ftp/IGS/BRDC/
 
 Download both files from the exact same UTC day (same `YYYY/DDD/` folder): one station observation file (e.g. `MCM400ATA_R_20263500000_01D_30S_MO.crx.gz`) and one broadcast orbit file (e.g. `BRDC00IGS_R_20263500000_01D_MN.rnx.gz`).
 
@@ -48,7 +45,6 @@ You can record raw satellite measurements outdoors with an Android phone (iOS do
 
 ### 2. Settings in the GNSSLogger Home tab
 
-- Keep ON: `Location`, `GNSS Location`, `Measurements`, `GnssStatus`.
 - Turn ON: `Log RINEX` (exports a standard `.26o` observation file directly).
 - Turn ON: `Keep Screen On` (prevents Android from suspending logging in the background).
 - Optional: `Sensors` (records accelerometer, gyroscope, magnetometer, and barometer in the `.txt` log).
