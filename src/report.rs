@@ -7,35 +7,38 @@ use std::path::Path;
 
 use crate::coords::{compute_az_el, ecef_to_geodetic, ReferencePoint};
 use crate::metrics::{EpochRecord, ValidationReport};
+use crate::types::{EpochSolution, Geodetic, Vec3};
 
-/// Writes a self-contained light HTML survey sheet with SVG skyplot, ENU error plot,
-/// V1/V2/V3 controls, and local RINEX file validation.
-pub fn write_html_report(
+/// Precomputed display payload for one mode tab inside the HTML report.
+pub struct ModeView {
+    pub id: &'static str,
+    pub kpi_html: String,
+    pub enu_svg: String,
+}
+
+/// Writes a self-contained light HTML report with interactive V1/V2/V3 tab switching.
+#[allow(clippy::too_many_arguments)]
+pub fn write_comparison_html_report(
     path: &Path,
     station_label: &str,
-    phase_label: &str,
-    records: &[EpochRecord],
-    reference: Option<&ReferencePoint>,
-    report: Option<&ValidationReport>,
+    initial_mode: &str,
+    station_geo: Geodetic,
+    station_ecef: Vec3,
+    first_solution: &EpochSolution,
+    epochs_total: usize,
+    views: &[ModeView],
 ) -> io::Result<()> {
-    let first = match records.first() {
-        Some(rec) => rec,
-        None => {
-            return Err(io::Error::new(
-                io::ErrorKind::InvalidInput,
-                "cannot generate HTML report from 0 solved epochs",
-            ));
-        }
-    };
-
-    let station_geo = reference.map(|r| r.geo).unwrap_or(first.geodetic);
-    let station_ecef = reference.map(|r| r.ecef).unwrap_or(first.solution.pos_ecef);
-    let active_mode = detect_active_mode(phase_label);
+    if views.is_empty() {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "cannot generate HTML report with 0 mode views",
+        ));
+    }
 
     let mut sat_svg_nodes = String::new();
     let mut sat_table_rows = String::new();
 
-    for (idx, sat) in first.solution.satellites.iter().enumerate() {
+    for (idx, sat) in first_solution.satellites.iter().enumerate() {
         let Ok(sat_geo) = ecef_to_geodetic(sat.pos_ecef) else {
             continue;
         };
@@ -44,15 +47,13 @@ pub fn write_html_report(
             .map(|l| (l.el_deg(), l.az_deg()))
             .unwrap_or((0.0, 0.0));
         let alt_km = sat_geo.height_m / 1000.0;
-        let residual_m = first
-            .solution
+        let residual_m = first_solution
             .residuals_m
             .get(idx)
             .copied()
             .unwrap_or(f64::NAN);
         let clock_us = sat.clock_bias_s * 1e6;
 
-        // Skyplot polar projection: center is 90 deg zenith, outer ring is 0 deg horizon.
         let r = ((90.0 - el_deg.clamp(0.0, 90.0)) / 90.0) * 142.0;
         let az_rad = az_deg.to_radians();
         let sx = 190.0 + r * az_rad.sin();
@@ -91,38 +92,22 @@ pub fn write_html_report(
         );
     }
 
-    let enu_svg = build_enu_svg(records);
-    let epochs_total = report.map(|r| r.epochs_total).unwrap_or(records.len());
+    let mut templates_html = String::new();
+    let mut initial_view = &views[0];
+    for v in views {
+        if v.id == initial_mode {
+            initial_view = v;
+        }
+        let _ = writeln!(
+            templates_html,
+            "<template id=\"kpi-{}\">{}</template><template id=\"enu-{}\">{}</template>",
+            v.id, v.kpi_html, v.id, v.enu_svg
+        );
+    }
+    let active_mode = initial_view.id;
+    let kpi_html = &initial_view.kpi_html;
+    let enu_svg = &initial_view.enu_svg;
     let escaped_label = html_escape(station_label);
-
-    let kpi_html = if let Some(rep) = report {
-        format!(
-            "<div class=\"kpi\"><span class=\"k\">3D RMSE</span><span class=\"v\">{:.2} m</span></div>\
-             <div class=\"kpi\"><span class=\"k\">Horiz RMSE</span><span class=\"v\">{:.2} m</span></div>\
-             <div class=\"kpi\"><span class=\"k\">P95 3D</span><span class=\"v\">{:.2} m</span></div>\
-             <div class=\"kpi\"><span class=\"k\">Max 3D</span><span class=\"v\">{:.2} m</span></div>\
-             <div class=\"kpi\"><span class=\"k\">PDOP</span><span class=\"v\">{:.2}</span></div>\
-             <div class=\"kpi\"><span class=\"k\">Solved</span><span class=\"v\">{}/{}</span></div>",
-            rep.rmse_3d_m,
-            rep.rmse_horizontal_m,
-            rep.p95_3d_m,
-            rep.max_3d_m,
-            rep.mean_pdop,
-            rep.epochs_solved,
-            rep.epochs_total
-        )
-    } else {
-        format!(
-            "<div class=\"kpi\"><span class=\"k\">Solved</span><span class=\"v\">{}</span></div>\
-             <div class=\"kpi\"><span class=\"k\">PDOP</span><span class=\"v\">{:.2}</span></div>\
-             <div class=\"kpi\"><span class=\"k\">HDOP</span><span class=\"v\">{:.2}</span></div>\
-             <div class=\"kpi\"><span class=\"k\">VDOP</span><span class=\"v\">{:.2}</span></div>",
-            records.len(),
-            first.dop.pdop,
-            first.dop.hdop,
-            first.dop.vdop
-        )
-    };
 
     let html = format!(
         r##"<!DOCTYPE html>
@@ -450,7 +435,7 @@ pub fn write_html_report(
   </header>
 
   <div class="mode-note" id="mode-note"></div>
-  <section class="kpis">{kpi_html}</section>
+  <section class="kpis" id="kpi-strip">{kpi_html}</section>
 
   <section class="grid">
     <div class="card">
@@ -473,7 +458,7 @@ pub fn write_html_report(
     </div>
 
     <div class="card">
-      {enu_svg}
+      <div id="enu-plot">{enu_svg}</div>
       <div class="legend">
         <span><i class="sw" style="background:#b45309"></i>East</span>
         <span><i class="sw" style="background:#1d4ed8"></i>North</span>
@@ -514,7 +499,7 @@ pub fn write_html_report(
     <div class="status" id="file-status"></div>
   </section>
 </div>
-
+{templates_html}
 <script>
 (() => {{
   const MODE_INFO = {{
@@ -527,13 +512,28 @@ pub fn write_html_report(
   const btns = document.querySelectorAll(".mode-btn");
   const note = document.getElementById("mode-note");
 
+  const kpiStrip = document.getElementById("kpi-strip");
+  const enuPlot = document.getElementById("enu-plot");
+
   function setMode(m) {{
     activeMode = m;
     document.documentElement.style.setProperty("--accent", MODE_INFO[m].color);
     btns.forEach(b => b.classList.toggle("active", b.dataset.mode === m));
     note.textContent = MODE_INFO[m].text;
+    const kpiTpl = document.getElementById("kpi-" + m);
+    const enuTpl = document.getElementById("enu-" + m);
+    if (kpiTpl) kpiStrip.innerHTML = kpiTpl.innerHTML;
+    if (enuTpl) enuPlot.innerHTML = enuTpl.innerHTML;
   }}
-  btns.forEach(b => b.addEventListener("click", () => setMode(b.dataset.mode)));
+  btns.forEach(b => {{
+    if (!document.getElementById("kpi-" + b.dataset.mode)) {{
+      b.disabled = true;
+      b.style.opacity = "0.4";
+      b.style.cursor = "not-allowed";
+      return;
+    }}
+    b.addEventListener("click", () => setMode(b.dataset.mode));
+  }});
   setMode(activeMode);
 
   const tip = document.getElementById("sat-tip");
@@ -674,6 +674,81 @@ pub fn write_html_report(
     fs::write(path, html)
 }
 
+/// Builds KPI cards HTML from a validation report.
+pub fn format_kpi_html(report: &ValidationReport, vel_rmse_3d_mps: Option<f64>) -> String {
+    let vel_card = match vel_rmse_3d_mps {
+        Some(v) => format!(
+            "<div class=\"kpi\"><span class=\"k\">Vel 3D</span><span class=\"v\">{v:.5} m/s</span></div>"
+        ),
+        None => format!(
+            "<div class=\"kpi\"><span class=\"k\">PDOP</span><span class=\"v\">{:.2}</span></div>",
+            report.mean_pdop
+        ),
+    };
+    format!(
+        "<div class=\"kpi\"><span class=\"k\">3D RMSE</span><span class=\"v\">{:.2} m</span></div>\
+         <div class=\"kpi\"><span class=\"k\">Horiz RMSE</span><span class=\"v\">{:.2} m</span></div>\
+         <div class=\"kpi\"><span class=\"k\">P95 3D</span><span class=\"v\">{:.2} m</span></div>\
+         <div class=\"kpi\"><span class=\"k\">Max 3D</span><span class=\"v\">{:.2} m</span></div>\
+         {vel_card}\
+         <div class=\"kpi\"><span class=\"k\">Solved</span><span class=\"v\">{}/{}</span></div>",
+        report.rmse_3d_m,
+        report.rmse_horizontal_m,
+        report.p95_3d_m,
+        report.max_3d_m,
+        report.epochs_solved,
+        report.epochs_total
+    )
+}
+
+/// Writes a single-mode HTML report for backwards compatibility.
+pub fn write_html_report(
+    path: &Path,
+    station_label: &str,
+    phase_label: &str,
+    records: &[EpochRecord],
+    reference: Option<&ReferencePoint>,
+    report: Option<&ValidationReport>,
+) -> io::Result<()> {
+    let first = match records.first() {
+        Some(rec) => rec,
+        None => {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "cannot generate HTML report from 0 solved epochs",
+            ));
+        }
+    };
+    let station_geo = reference.map(|r| r.geo).unwrap_or(first.geodetic);
+    let station_ecef = reference.map(|r| r.ecef).unwrap_or(first.solution.pos_ecef);
+    let mode_id = detect_active_mode(phase_label);
+    let kpi_html = match report {
+        Some(rep) => format_kpi_html(rep, None),
+        None => format!(
+            "<div class=\"kpi\"><span class=\"k\">Solved</span><span class=\"v\">{}</span></div>\
+             <div class=\"kpi\"><span class=\"k\">PDOP</span><span class=\"v\">{:.2}</span></div>",
+            records.len(),
+            first.dop.pdop
+        ),
+    };
+    let view = ModeView {
+        id: mode_id,
+        kpi_html,
+        enu_svg: build_enu_svg(records),
+    };
+    let epochs_total = report.map(|r| r.epochs_total).unwrap_or(records.len());
+    write_comparison_html_report(
+        path,
+        station_label,
+        mode_id,
+        station_geo,
+        station_ecef,
+        &first.solution,
+        epochs_total,
+        &[view],
+    )
+}
+
 fn detect_active_mode(phase_label: &str) -> &'static str {
     let upper = phase_label.to_ascii_uppercase();
     if upper.contains("03") || upper.contains("EKF") {
@@ -708,20 +783,9 @@ fn format_utc_hhmm(tow_s: f64) -> String {
     format!("{h:02}:{m:02}")
 }
 
-fn build_enu_svg(records: &[EpochRecord]) -> String {
-    let mut times = Vec::new();
-    let mut east = Vec::new();
-    let mut north = Vec::new();
-    let mut up = Vec::new();
-    for rec in records {
-        if let Some(enu) = rec.enu_error {
-            times.push(rec.time.tow());
-            east.push(enu.east_m);
-            north.push(enu.north_m);
-            up.push(enu.up_m);
-        }
-    }
-    if east.is_empty() {
+/// Builds a smoothed ENU error SVG with UTC X-axis ticks from raw time/error slices.
+pub fn build_enu_svg_from_series(times: &[f64], east: &[f64], north: &[f64], up: &[f64]) -> String {
+    if east.is_empty() || times.is_empty() {
         return "<p style=\"color:#52616e;font-size:13px;\">No reference coordinates available.</p>".to_string();
     }
 
@@ -815,6 +879,22 @@ fn build_enu_svg(records: &[EpochRecord]) -> String {
         make_line(&north_s),
         make_line(&east_s),
     )
+}
+
+fn build_enu_svg(records: &[EpochRecord]) -> String {
+    let mut times = Vec::new();
+    let mut east = Vec::new();
+    let mut north = Vec::new();
+    let mut up = Vec::new();
+    for rec in records {
+        if let Some(enu) = rec.enu_error {
+            times.push(rec.time.tow());
+            east.push(enu.east_m);
+            north.push(enu.north_m);
+            up.push(enu.up_m);
+        }
+    }
+    build_enu_svg_from_series(&times, &east, &north, &up)
 }
 
 fn html_escape(input: &str) -> String {
