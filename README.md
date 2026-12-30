@@ -15,11 +15,11 @@ A deterministic GPS/GNSS positioning engine in Rust.
 
 `nordic-gnss-rs` calculates a receiver's position anywhere on Earth directly from raw GPS satellite data, without using any existing GPS or math libraries. It computes where each satellite was in orbit, accounts for Earth's rotation, relativity, and the atmosphere, then checks its answer against the station's real location.
 
-Early version of the HTML dashboard:
+Interactive HTML report generated from 24-hour `OSLS` validation:
 
-| 3D Orbital Geometry (`OSLS`) | ENU Error & Active Satellites |
+| ENU Error & Summary (`OSLS`) | Skyplot & Satellites (`OSLS`) |
 | :---: | :---: |
-| ![3D Orbital Geometry above Oslo](assets/1.png) | ![Oslo ENU Validation Telemetry](assets/2.png) |
+| ![OSLS ENU Error and Summary](assets/1.png?v=2) | ![OSLS Skyplot and Satellites](assets/2.png?v=2) |
 
 ## Results
 
