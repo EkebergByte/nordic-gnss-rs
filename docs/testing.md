@@ -47,7 +47,11 @@ Feeds truncated, mutated, and malformed text inputs into the RINEX parsers plus 
 
 ### Integration tests
 
-Reserved for end-to-end checks on the committed 2-hour RINEX samples in `data/samples/` to catch accuracy regressions across phases.
+End-to-end checks on the committed 2-hour RINEX samples in `data/samples/` verify SPP, Doppler, and EKF accuracy without requiring external downloads. Full 24-hour verification tests read from `data/raw/` and are marked `#[ignore]`.
+
+### Mutation testing
+
+We run `cargo-mutants` locally on core math modules to verify that the test suite actually catches injected faults such as flipped signs, changed boundary comparisons, or removed validation checks. Any surviving mutant exposes a concrete gap in assertions that passing tests alone would not reveal.
 
 ## Commands
 
@@ -56,4 +60,6 @@ cargo test
 cargo test --test invariants
 cargo test --test regressions
 cargo test --test fuzzing
+cargo test --release --test integration -- --ignored --nocapture
+cargo mutants -f src/ionosphere.rs --no-shuffle --output target/mutants-iono
 ```
