@@ -1,15 +1,15 @@
-//! Standalone HTML report generator with a Three.js 3D globe and ENU error plots.
+//! Standalone light geodetic survey-sheet HTML report generator.
 
 use std::fmt::Write as FmtWrite;
 use std::fs;
 use std::io;
 use std::path::Path;
 
-use crate::constants::WGS84_A;
 use crate::coords::{compute_az_el, ecef_to_geodetic, ReferencePoint};
 use crate::metrics::{EpochRecord, ValidationReport};
 
-/// Writes a standalone interactive 3D HTML telemetry sheet for a completed positioning run.
+/// Writes a self-contained light HTML survey sheet with SVG skyplot, ENU error plot,
+/// V1/V2/V3 controls, and local RINEX file validation.
 pub fn write_html_report(
     path: &Path,
     station_label: &str,
@@ -30,76 +30,94 @@ pub fn write_html_report(
 
     let station_geo = reference.map(|r| r.geo).unwrap_or(first.geodetic);
     let station_ecef = reference.map(|r| r.ecef).unwrap_or(first.solution.pos_ecef);
+    let active_mode = detect_active_mode(phase_label);
 
-    let mut sat_js_items = String::new();
+    let mut sat_svg_nodes = String::new();
     let mut sat_table_rows = String::new();
 
-    for sat in &first.solution.satellites {
+    for (idx, sat) in first.solution.satellites.iter().enumerate() {
         let Ok(sat_geo) = ecef_to_geodetic(sat.pos_ecef) else {
             continue;
         };
         let look = compute_az_el(station_ecef, sat.pos_ecef).ok();
         let (el_deg, az_deg) = look
             .map(|l| (l.el_deg(), l.az_deg()))
-            .unwrap_or((f64::NAN, f64::NAN));
+            .unwrap_or((0.0, 0.0));
         let alt_km = sat_geo.height_m / 1000.0;
+        let residual_m = first
+            .solution
+            .residuals_m
+            .get(idx)
+            .copied()
+            .unwrap_or(f64::NAN);
         let clock_us = sat.clock_bias_s * 1e6;
 
-        // Exact ECEF -> Three.js SphereGeometry mapping: (X, Z, -Y) / WGS84_A
-        let tx = sat.pos_ecef.x / WGS84_A;
-        let ty = sat.pos_ecef.z / WGS84_A;
-        let tz = -sat.pos_ecef.y / WGS84_A;
+        // Skyplot polar projection: center is 90 deg zenith, outer ring is 0 deg horizon.
+        let r = ((90.0 - el_deg.clamp(0.0, 90.0)) / 90.0) * 142.0;
+        let az_rad = az_deg.to_radians();
+        let sx = 190.0 + r * az_rad.sin();
+        let sy = 190.0 - r * az_rad.cos();
+        let angle_deg = az_deg + 90.0;
+
+        let res_str = if residual_m.is_finite() {
+            format!("{residual_m:+.2} m")
+        } else {
+            "—".to_string()
+        };
 
         let _ = writeln!(
-            sat_js_items,
-            "  {{ prn: \"G{:02}\", x: {:.6}, y: {:.6}, z: {:.6} }},",
-            sat.prn, tx, ty, tz
+            sat_svg_nodes,
+            "<g class=\"sat-node\" transform=\"translate({sx:.1},{sy:.1})\" \
+             data-prn=\"G{prn:02}\" data-el=\"{el_deg:.1}\" data-az=\"{az_deg:.1}\" \
+             data-alt=\"{alt_km:.0}\" data-res=\"{res_str}\" data-clk=\"{clock_us:+.2}\">\
+             <g transform=\"rotate({angle_deg:.1})\">\
+             <rect x=\"-16\" y=\"-3.2\" width=\"10\" height=\"6.4\" rx=\"1\" fill=\"#2a5c8a\" stroke=\"#1b2a36\" stroke-width=\"0.9\"/>\
+             <line x1=\"-11\" y1=\"-3.2\" x2=\"-11\" y2=\"3.2\" stroke=\"#a8c8e8\" stroke-width=\"0.6\"/>\
+             <rect x=\"6\" y=\"-3.2\" width=\"10\" height=\"6.4\" rx=\"1\" fill=\"#2a5c8a\" stroke=\"#1b2a36\" stroke-width=\"0.9\"/>\
+             <line x1=\"11\" y1=\"-3.2\" x2=\"11\" y2=\"3.2\" stroke=\"#a8c8e8\" stroke-width=\"0.6\"/>\
+             <rect x=\"-5.5\" y=\"-4.5\" width=\"11\" height=\"9\" rx=\"1.2\" fill=\"#f0e6d2\" stroke=\"#1b2a36\" stroke-width=\"1.1\"/>\
+             <path d=\"M-3,4.5 Q0,8.5 3,4.5\" fill=\"none\" stroke=\"#1b2a36\" stroke-width=\"1.1\"/>\
+             <circle cx=\"0\" cy=\"0\" r=\"1.6\" fill=\"#b45309\"/>\
+             </g>\
+             <text x=\"0\" y=\"-11\" text-anchor=\"middle\" class=\"sat-lbl\">G{prn:02}</text>\
+             </g>",
+            prn = sat.prn
         );
 
         let _ = writeln!(
             sat_table_rows,
-            "<tr><td class=\"prn\">G{:02}</td><td>{:>6.2}&deg;, {:>7.2}&deg;</td><td>{:>6.0} km</td><td>{:>5.1}&deg;</td><td>{:>5.1}&deg;</td><td>{:>+7.2} &micro;s</td></tr>",
-            sat.prn,
-            sat_geo.lat_deg(),
-            sat_geo.lon_deg(),
-            alt_km,
-            el_deg,
-            az_deg,
-            clock_us
+            "<tr><td class=\"prn\">G{:02}</td><td>{:.1}&deg;</td><td>{:.1}&deg;</td><td>{}</td><td>{:+.2} &micro;s</td></tr>",
+            sat.prn, el_deg, az_deg, res_str, clock_us
         );
     }
 
-    let st_tx = station_ecef.x / WGS84_A;
-    let st_ty = station_ecef.z / WGS84_A;
-    let st_tz = -station_ecef.y / WGS84_A;
-
     let enu_svg = build_enu_svg(records);
+    let epochs_total = report.map(|r| r.epochs_total).unwrap_or(records.len());
+    let escaped_label = html_escape(station_label);
+    let escaped_phase = html_escape(phase_label);
 
-    let metrics_grid_html = if let Some(rep) = report {
+    let kpi_html = if let Some(rep) = report {
         format!(
-            r##"
-      <div class="cell"><div class="k">RMSE 3D</div><div class="v">{:.2}<span class="u">m</span></div><div class="d">Total spatial error</div></div>
-      <div class="cell"><div class="k">RMSE EAST</div><div class="v c-east">{:.2}<span class="u">m</span></div><div class="d">Sagnac rotation axis</div></div>
-      <div class="cell"><div class="k">RMSE NORTH</div><div class="v c-north">{:.2}<span class="u">m</span></div><div class="d">Meridional axis</div></div>
-      <div class="cell"><div class="k">RMSE UP</div><div class="v c-up">{:.2}<span class="u">m</span></div><div class="d">Ellipsoidal altitude</div></div>
-      <div class="cell"><div class="k">P95 HORIZ.</div><div class="v">{:.2}<span class="u">m</span></div><div class="d">95% 2D error bound</div></div>
-      <div class="cell"><div class="k">MEAN DOP</div><div class="v">{:.2}</div><div class="d">HDOP {:.2} / VDOP {:.2}</div></div>
-"##,
+            "<div class=\"kpi\"><span class=\"k\">3D RMSE</span><span class=\"v\">{:.2} m</span></div>\
+             <div class=\"kpi\"><span class=\"k\">Horiz RMSE</span><span class=\"v\">{:.2} m</span></div>\
+             <div class=\"kpi\"><span class=\"k\">P95 3D</span><span class=\"v\">{:.2} m</span></div>\
+             <div class=\"kpi\"><span class=\"k\">Max 3D</span><span class=\"v\">{:.2} m</span></div>\
+             <div class=\"kpi\"><span class=\"k\">PDOP</span><span class=\"v\">{:.2}</span></div>\
+             <div class=\"kpi\"><span class=\"k\">Solved</span><span class=\"v\">{}/{}</span></div>",
             rep.rmse_3d_m,
-            rep.rmse_east_m,
-            rep.rmse_north_m,
-            rep.rmse_up_m,
-            rep.p95_horizontal_m,
+            rep.rmse_horizontal_m,
+            rep.p95_3d_m,
+            rep.max_3d_m,
             rep.mean_pdop,
-            rep.mean_hdop,
-            rep.mean_vdop
+            rep.epochs_solved,
+            rep.epochs_total
         )
     } else {
         format!(
-            r##"
-      <div class="cell"><div class="k">EPOCHS SOLVED</div><div class="v">{}</div><div class="d">Cold start (0, 0, 0)</div></div>
-      <div class="cell"><div class="k">MEAN PDOP</div><div class="v">{:.2}</div><div class="d">HDOP {:.2} / VDOP {:.2}</div></div>
-"##,
+            "<div class=\"kpi\"><span class=\"k\">Solved</span><span class=\"v\">{}</span></div>\
+             <div class=\"kpi\"><span class=\"k\">PDOP</span><span class=\"v\">{:.2}</span></div>\
+             <div class=\"kpi\"><span class=\"k\">HDOP</span><span class=\"v\">{:.2}</span></div>\
+             <div class=\"kpi\"><span class=\"k\">VDOP</span><span class=\"v\">{:.2}</span></div>",
             records.len(),
             first.dop.pdop,
             first.dop.hdop,
@@ -107,640 +125,648 @@ pub fn write_html_report(
         )
     };
 
-    let epochs_total = report.map(|r| r.epochs_total).unwrap_or(records.len());
-    let escaped_label = html_escape(station_label);
-    let escaped_phase = html_escape(phase_label);
-
     let html = format!(
         r##"<!DOCTYPE html>
 <html lang="en">
 <head>
-  <meta charset="utf-8" />
-  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>NORDIC-GNSS // {escaped_label}</title>
-  <style>
-    :root {{
-      --bg: #090909;
-      --surface: #101010;
-      --line: #232323;
-      --line-strong: #343434;
-      --ink: #ffffff;
-      --dim: #e4e4e2;
-      --east: #ff6b2b;
-      --north: #5eead4;
-      --up: #93c5fd;
-    }}
-    * {{ box-sizing: border-box; margin: 0; padding: 0; }}
-    body {{
-      background: var(--bg);
-      color: var(--ink);
-      font-family: ui-monospace, "Cascadia Mono", "SFMono-Regular", Menlo, Consolas, monospace;
-      font-size: 13px;
-      line-height: 1.4;
-      padding: 24px 28px 36px;
-    }}
-    .sheet {{
-      max-width: 1260px;
-      margin: 0 auto;
-      border: 1px solid var(--line);
-      background: var(--surface);
-    }}
-    .topbar {{
-      display: flex;
-      flex-wrap: wrap;
-      justify-content: space-between;
-      align-items: baseline;
-      gap: 12px;
-      padding: 16px 20px;
-      border-bottom: 1px solid var(--line);
-    }}
-    .topbar-left {{
-      display: flex;
-      align-items: baseline;
-      gap: 14px;
-      flex-wrap: wrap;
-    }}
-    .brand {{
-      font-size: 15px;
-      font-weight: 700;
-      letter-spacing: 0.08em;
-      text-transform: uppercase;
-    }}
-    .station-id {{
-      font-size: 15px;
-      color: var(--east);
-      font-weight: 700;
-      letter-spacing: 0.06em;
-    }}
-    .meta {{
-      font-size: 11px;
-      color: var(--dim);
-      letter-spacing: 0.04em;
-      text-transform: uppercase;
-    }}
-    .sec-bar {{
-      display: flex;
-      justify-content: space-between;
-      align-items: center;
-      padding: 8px 20px;
-      border-bottom: 1px solid var(--line);
-      background: #0c0c0c;
-      font-size: 11px;
-      color: var(--dim);
-      letter-spacing: 0.08em;
-      text-transform: uppercase;
-    }}
-    .sec-controls {{
-      display: flex;
-      gap: 6px;
-    }}
-    .ctrl-btn {{
-      background: transparent;
-      color: var(--ink);
-      border: 1px solid var(--line-strong);
-      padding: 3px 9px;
-      font-family: inherit;
-      font-size: 11px;
-      letter-spacing: 0.05em;
-      text-transform: uppercase;
-      cursor: pointer;
-    }}
-    .ctrl-btn:hover {{
-      border-color: var(--east);
-      color: var(--east);
-    }}
-    .globe-wrap {{
-      position: relative;
-      width: 100%;
-      height: 520px;
-      background: #060606;
-      border-bottom: 1px solid var(--line);
-      overflow: hidden;
-    }}
-    #globe-canvas {{ width: 100%; height: 100%; display: block; cursor: crosshair; }}
-    #labels-layer {{
-      position: absolute;
-      inset: 0;
-      pointer-events: none;
-      overflow: hidden;
-    }}
-    .lbl {{
-      position: absolute;
-      transform: translate(8px, -50%);
-      font-size: 10px;
-      font-weight: 700;
-      letter-spacing: 0.05em;
-      padding: 1px 4px;
-      white-space: nowrap;
-      user-select: none;
-    }}
-    .lbl-sat {{
-      color: #ffd7c2;
-      background: rgba(9, 9, 9, 0.78);
-      border-left: 2px solid var(--east);
-    }}
-    .lbl-station {{
-      color: #090909;
-      background: var(--north);
-      font-weight: 800;
-    }}
-    .globe-foot {{
-      position: absolute;
-      bottom: 10px;
-      left: 16px;
-      font-size: 10px;
-      color: var(--dim);
-      letter-spacing: 0.05em;
-      text-transform: uppercase;
-      background: rgba(9, 9, 9, 0.75);
-      padding: 2px 6px;
-      pointer-events: none;
-    }}
-    .metrics-strip {{
-      display: grid;
-      grid-template-columns: repeat(6, 1fr);
-      border-bottom: 1px solid var(--line);
-    }}
-    @media (max-width: 980px) {{
-      .metrics-strip {{ grid-template-columns: repeat(3, 1fr); }}
-    }}
-    @media (max-width: 580px) {{
-      .metrics-strip {{ grid-template-columns: repeat(2, 1fr); }}
-    }}
-    .cell {{
-      padding: 16px 18px;
-      border-right: 1px solid var(--line);
-    }}
-    .cell:last-child {{ border-right: none; }}
-    .cell .k {{
-      font-size: 10px;
-      color: var(--dim);
-      letter-spacing: 0.09em;
-      margin-bottom: 6px;
-    }}
-    .cell .v {{
-      font-size: 24px;
-      font-weight: 700;
-      letter-spacing: -0.02em;
-      font-variant-numeric: tabular-nums;
-    }}
-    .cell .u {{
-      font-size: 13px;
-      font-weight: 400;
-      color: var(--dim);
-      margin-left: 3px;
-    }}
-    .cell .d {{
-      font-size: 11px;
-      color: var(--dim);
-      margin-top: 4px;
-    }}
-    .c-east {{ color: var(--east); }}
-    .c-north {{ color: var(--north); }}
-    .c-up {{ color: var(--up); }}
-    .lower-split {{
-      display: grid;
-      grid-template-columns: 1.25fr 1fr;
-    }}
-    @media (max-width: 960px) {{
-      .lower-split {{ grid-template-columns: 1fr; }}
-    }}
-    .pane {{
-      padding: 18px 20px;
-      border-right: 1px solid var(--line);
-    }}
-    .pane:last-child {{ border-right: none; }}
-    .pane-head {{
-      display: flex;
-      justify-content: space-between;
-      align-items: baseline;
-      margin-bottom: 12px;
-      padding-bottom: 8px;
-      border-bottom: 1px solid var(--line);
-      font-size: 11px;
-      letter-spacing: 0.08em;
-      text-transform: uppercase;
-    }}
-    .legend {{
-      display: flex;
-      gap: 14px;
-      font-size: 10px;
-      color: var(--dim);
-    }}
-    .legend span::before {{
-      content: "— ";
-      font-weight: 700;
-    }}
-    .leg-e::before {{ color: var(--east); }}
-    .leg-n::before {{ color: var(--north); }}
-    .leg-u::before {{ color: var(--up); }}
-    table {{
-      width: 100%;
-      border-collapse: collapse;
-      font-size: 12px;
-      font-variant-numeric: tabular-nums;
-    }}
-    th, td {{
-      text-align: right;
-      padding: 6px 6px;
-      border-bottom: 1px solid var(--line);
-    }}
-    th:first-child, td:first-child {{ text-align: left; }}
-    th {{
-      font-size: 10px;
-      color: var(--dim);
-      letter-spacing: 0.07em;
-      text-transform: uppercase;
-      font-weight: 600;
-    }}
-    td.prn {{ color: var(--east); font-weight: 700; }}
-    .sheet-foot {{
-      display: flex;
-      flex-wrap: wrap;
-      justify-content: space-between;
-      gap: 10px;
-      padding: 10px 20px;
-      border-top: 1px solid var(--line);
-      background: #0c0c0c;
-      font-size: 11px;
-      color: var(--dim);
-    }}
-  </style>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1.0" />
+<title>Nordic GNSS Survey Sheet — {escaped_label}</title>
+<style>
+  :root {{
+    --paper: #f4f0e6;
+    --sheet: #fcfaf5;
+    --ink: #1b2a36;
+    --muted: #52616e;
+    --rule: #cfc7b4;
+    --grid: rgba(27, 42, 54, 0.055);
+    --v1: #b45309;
+    --v2: #1d4ed8;
+    --v3: #15803d;
+    --accent: #1d4ed8;
+    --danger: #9f1239;
+    --danger-bg: #fff1f2;
+    --ok: #166534;
+    --ok-bg: #f0fdf4;
+  }}
+  * {{ box-sizing: border-box; }}
+  body {{
+    margin: 0;
+    color: var(--ink);
+    background-color: var(--paper);
+    background-image:
+      linear-gradient(to right, var(--grid) 1px, transparent 1px),
+      linear-gradient(to bottom, var(--grid) 1px, transparent 1px);
+    background-size: 28px 28px;
+    font-family: "Trebuchet MS", "Gill Sans", "Segoe UI", sans-serif;
+    line-height: 1.45;
+  }}
+  .backdrop {{
+    position: fixed;
+    inset: 0;
+    width: 100%;
+    height: 100%;
+    pointer-events: none;
+    z-index: 0;
+    opacity: 0.24;
+  }}
+  .wrap {{
+    position: relative;
+    z-index: 1;
+    max-width: 1120px;
+    margin: 28px auto 48px;
+    padding: 0 20px;
+  }}
+  header {{
+    display: flex;
+    flex-wrap: wrap;
+    justify-content: space-between;
+    align-items: flex-end;
+    gap: 16px;
+    padding-bottom: 16px;
+    border-bottom: 2px solid var(--ink);
+  }}
+  h1 {{
+    margin: 0;
+    font-family: "Palatino Linotype", "Book Antiqua", Palatino, Georgia, serif;
+    font-size: 30px;
+    font-weight: 700;
+    letter-spacing: 0.01em;
+  }}
+  .sub {{
+    margin-top: 4px;
+    color: var(--muted);
+    font-size: 13px;
+    font-family: "Consolas", "Lucida Console", monospace;
+  }}
+  .mode-bar {{
+    display: flex;
+    gap: 8px;
+    align-items: center;
+  }}
+  .mode-btn {{
+    appearance: none;
+    border: 1.5px solid var(--rule);
+    background: var(--sheet);
+    color: var(--ink);
+    padding: 8px 16px;
+    border-radius: 4px;
+    font-family: "Consolas", "Lucida Console", monospace;
+    font-size: 13px;
+    font-weight: 700;
+    cursor: pointer;
+    transition: all 0.15s ease;
+  }}
+  .mode-btn:hover {{ border-color: var(--ink); }}
+  .mode-btn.active[data-mode="v1"] {{ background: var(--v1); border-color: var(--v1); color: #fff; }}
+  .mode-btn.active[data-mode="v2"] {{ background: var(--v2); border-color: var(--v2); color: #fff; }}
+  .mode-btn.active[data-mode="v3"] {{ background: var(--v3); border-color: var(--v3); color: #fff; }}
+  .mode-note {{
+    margin: 12px 0 20px;
+    padding: 10px 14px;
+    background: var(--sheet);
+    border-left: 4px solid var(--accent);
+    border-top: 1px solid var(--rule);
+    border-right: 1px solid var(--rule);
+    border-bottom: 1px solid var(--rule);
+    font-size: 13.5px;
+    color: var(--ink);
+  }}
+  .kpis {{
+    display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(145px, 1fr));
+    gap: 10px;
+    margin-bottom: 20px;
+  }}
+  .kpi {{
+    background: var(--sheet);
+    border: 1px solid var(--rule);
+    border-top: 3px solid var(--accent);
+    padding: 12px 14px;
+    border-radius: 3px;
+  }}
+  .kpi .k {{
+    display: block;
+    font-size: 11px;
+    text-transform: uppercase;
+    letter-spacing: 0.08em;
+    color: var(--muted);
+  }}
+  .kpi .v {{
+    display: block;
+    margin-top: 4px;
+    font-family: "Consolas", "Lucida Console", monospace;
+    font-size: 20px;
+    font-weight: 700;
+    font-variant-numeric: tabular-nums;
+  }}
+  .grid {{
+    display: grid;
+    grid-template-columns: 400px 1fr;
+    gap: 16px;
+    margin-bottom: 16px;
+  }}
+  @media (max-width: 900px) {{
+    .grid {{ grid-template-columns: 1fr; }}
+  }}
+  .card {{
+    background: var(--sheet);
+    border: 1px solid var(--rule);
+    border-radius: 4px;
+    padding: 16px 18px;
+    box-shadow: 0 2px 6px rgba(27, 42, 54, 0.04);
+  }}
+  .card h2 {{
+    margin: 0 0 10px;
+    font-family: "Palatino Linotype", "Book Antiqua", Palatino, Georgia, serif;
+    font-size: 18px;
+    border-bottom: 1px solid var(--rule);
+    padding-bottom: 6px;
+  }}
+  .sky-wrap {{ position: relative; display: flex; justify-content: center; }}
+  .sat-node {{ cursor: pointer; }}
+  .sat-node:hover circle {{ r: 2.3; }}
+  .sat-lbl {{
+    font-family: "Consolas", "Lucida Console", monospace;
+    font-size: 9.5px;
+    font-weight: 700;
+    fill: var(--ink);
+  }}
+  #sat-tip {{
+    position: fixed;
+    display: none;
+    pointer-events: none;
+    z-index: 50;
+    background: #ffffff;
+    border: 1.5px solid var(--ink);
+    border-radius: 4px;
+    padding: 8px 10px;
+    font-family: "Consolas", "Lucida Console", monospace;
+    font-size: 12px;
+    box-shadow: 0 4px 14px rgba(0, 0, 0, 0.12);
+    white-space: nowrap;
+  }}
+  table {{
+    width: 100%;
+    border-collapse: collapse;
+    font-family: "Consolas", "Lucida Console", monospace;
+    font-size: 12.5px;
+    font-variant-numeric: tabular-nums;
+  }}
+  th {{
+    text-align: left;
+    padding: 7px 8px;
+    border-bottom: 1.5px solid var(--ink);
+    color: var(--muted);
+    font-size: 11px;
+    text-transform: uppercase;
+    letter-spacing: 0.06em;
+  }}
+  td {{
+    padding: 6px 8px;
+    border-bottom: 1px solid #e7e1d4;
+  }}
+  td.prn {{ font-weight: 700; color: var(--accent); }}
+  .loader-grid {{
+    display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(220px, 1fr));
+    gap: 12px;
+    margin-bottom: 12px;
+  }}
+  label {{
+    display: block;
+    font-size: 12px;
+    font-weight: 700;
+    margin-bottom: 4px;
+    color: var(--muted);
+    text-transform: uppercase;
+    letter-spacing: 0.05em;
+  }}
+  input[type="file"], select {{
+    width: 100%;
+    padding: 7px 8px;
+    border: 1px solid var(--rule);
+    border-radius: 3px;
+    background: #fff;
+    font-family: "Trebuchet MS", "Segoe UI", sans-serif;
+    font-size: 13px;
+  }}
+  .action-btn {{
+    border: 1.5px solid var(--ink);
+    background: var(--ink);
+    color: #fff;
+    padding: 8px 16px;
+    border-radius: 4px;
+    font-size: 13px;
+    font-weight: 700;
+    cursor: pointer;
+  }}
+  .action-btn:hover {{ opacity: 0.9; }}
+  .status {{
+    margin-top: 12px;
+    padding: 12px 14px;
+    border-radius: 4px;
+    font-size: 13px;
+    display: none;
+  }}
+  .status.error {{
+    display: block;
+    background: var(--danger-bg);
+    border: 1.5px solid var(--danger);
+    color: var(--danger);
+  }}
+  .status.ok {{
+    display: block;
+    background: var(--ok-bg);
+    border: 1.5px solid var(--ok);
+    color: var(--ok);
+  }}
+  .cmd {{
+    margin-top: 8px;
+    padding: 8px 10px;
+    background: #fff;
+    border: 1px dashed var(--rule);
+    font-family: "Consolas", "Lucida Console", monospace;
+    font-size: 12px;
+    overflow-x: auto;
+    color: var(--ink);
+  }}
+  .enu-svg {{ width: 100%; height: auto; display: block; }}
+  .legend {{
+    display: flex;
+    gap: 14px;
+    font-size: 12px;
+    margin-top: 6px;
+    color: var(--muted);
+  }}
+  .sw {{ display: inline-block; width: 12px; height: 3px; vertical-align: middle; margin-right: 5px; }}
+  a {{ color: inherit; font-weight: 700; }}
+</style>
 </head>
 <body>
-  <div class="sheet">
-    <div class="topbar">
-      <div class="topbar-left">
-        <span class="brand">NORDIC-GNSS</span>
-        <span class="station-id">STATION // {escaped_label}</span>
+<svg class="backdrop" viewBox="0 0 1200 800" preserveAspectRatio="xMidYMid slice" xmlns="http://www.w3.org/2000/svg">
+  <g fill="none" stroke="#4c5d6b" stroke-linecap="round">
+    <circle cx="980" cy="180" r="170" stroke-width="1.4" stroke-dasharray="4 5"/>
+    <ellipse cx="980" cy="180" rx="170" ry="58" stroke-width="1"/>
+    <ellipse cx="980" cy="180" rx="170" ry="118" stroke-width="0.9"/>
+    <ellipse cx="980" cy="180" rx="60" ry="170" stroke-width="1"/>
+    <ellipse cx="980" cy="180" rx="120" ry="170" stroke-width="0.9"/>
+    <ellipse cx="980" cy="180" rx="280" ry="96" transform="rotate(-24 980 180)" stroke-width="1.1" stroke-dasharray="7 5"/>
+    <ellipse cx="980" cy="180" rx="300" ry="110" transform="rotate(34 980 180)" stroke-width="1" stroke-dasharray="3 6"/>
+    <line x1="80" y1="620" x2="380" y2="390" stroke-width="0.8" stroke-dasharray="3 4"/>
+    <line x1="80" y1="620" x2="720" y2="230" stroke-width="0.8" stroke-dasharray="3 4"/>
+    <g transform="translate(150,150) rotate(-18)" stroke-width="1.2">
+      <rect x="-34" y="-8" width="22" height="16"/>
+      <rect x="12" y="-8" width="22" height="16"/>
+      <rect x="-10" y="-10" width="20" height="20"/>
+      <path d="M-6,10 Q0,18 6,10"/>
+    </g>
+    <g transform="translate(755,80) rotate(22) scale(0.72)" stroke-width="1.2">
+      <rect x="-34" y="-8" width="22" height="16"/>
+      <rect x="12" y="-8" width="22" height="16"/>
+      <rect x="-10" y="-10" width="20" height="20"/>
+      <path d="M-6,10 Q0,18 6,10"/>
+    </g>
+    <path d="M120 710 L140 650 L160 710 M128 690 L152 690" stroke-width="1"/>
+  </g>
+</svg>
+
+<div id="sat-tip"></div>
+
+<div class="wrap">
+  <header>
+    <div>
+      <h1>Survey Sheet &mdash; {escaped_label}</h1>
+      <div class="sub">{escaped_phase} &middot; {:.5}&deg;N, {:.5}&deg;E &middot; {:.1} m &middot; {epochs_total} epochs</div>
+    </div>
+    <div class="mode-bar" role="tablist" aria-label="Positioning mode">
+      <button class="mode-btn" data-mode="v1" type="button">V1</button>
+      <button class="mode-btn" data-mode="v2" type="button">V2</button>
+      <button class="mode-btn" data-mode="v3" type="button">V3</button>
+    </div>
+  </header>
+
+  <div class="mode-note" id="mode-note"></div>
+  <section class="kpis">{kpi_html}</section>
+
+  <section class="grid">
+    <div class="card">
+      <h2>Skyplot &amp; satellites</h2>
+      <div class="sky-wrap">
+        <svg viewBox="0 0 380 380" width="350" height="350" xmlns="http://www.w3.org/2000/svg">
+          <circle cx="190" cy="190" r="142" fill="#f7f4ed" stroke="#1b2a36" stroke-width="1.3"/>
+          <circle cx="190" cy="190" r="95" fill="none" stroke="#c8bfa9" stroke-width="1" stroke-dasharray="4 4"/>
+          <circle cx="190" cy="190" r="47" fill="none" stroke="#c8bfa9" stroke-width="1" stroke-dasharray="4 4"/>
+          <line x1="48" y1="190" x2="332" y2="190" stroke="#cfc7b4" stroke-width="1"/>
+          <line x1="190" y1="48" x2="190" y2="332" stroke="#cfc7b4" stroke-width="1"/>
+          <text x="190" y="36" text-anchor="middle" font-family="Palatino,Georgia,serif" font-size="13" font-weight="700" fill="#1b2a36">N</text>
+          <text x="346" y="194" text-anchor="middle" font-family="Palatino,Georgia,serif" font-size="13" font-weight="700" fill="#1b2a36">E</text>
+          <text x="190" y="352" text-anchor="middle" font-family="Palatino,Georgia,serif" font-size="13" font-weight="700" fill="#1b2a36">S</text>
+          <text x="34" y="194" text-anchor="middle" font-family="Palatino,Georgia,serif" font-size="13" font-weight="700" fill="#1b2a36">W</text>
+          <text x="195" y="146" font-family="Consolas,monospace" font-size="9" fill="#6b7280">60&deg;</text>
+          <text x="195" y="98" font-family="Consolas,monospace" font-size="9" fill="#6b7280">30&deg;</text>
+          {sat_svg_nodes}
+        </svg>
       </div>
-      <div class="meta">{escaped_phase} &middot; COLD START (0,0,0) &middot; {solved}/{epochs_total} EPOCHS</div>
     </div>
 
-    <div class="sec-bar">
-      <span>01 / 3D ECEF ORBITAL GEOMETRY (SCALE 1:1 &middot; 20,200 KM)</span>
-      <div class="sec-controls">
-        <button class="ctrl-btn" id="btn-texture">MAP: NIGHT</button>
-        <button class="ctrl-btn" id="btn-rotate">SPIN: ON</button>
-        <button class="ctrl-btn" id="btn-reset">RESET</button>
+    <div class="card">
+      <h2>ENU error over time</h2>
+      {enu_svg}
+      <div class="legend">
+        <span><i class="sw" style="background:#b45309"></i>East</span>
+        <span><i class="sw" style="background:#1d4ed8"></i>North</span>
+        <span><i class="sw" style="background:#15803d"></i>Up</span>
       </div>
     </div>
+  </section>
 
-    <div class="globe-wrap">
-      <div id="globe-canvas"></div>
-      <div id="labels-layer"></div>
-      <div class="globe-foot">DRAG: ORBIT &middot; SCROLL: ZOOM &middot; WGS84: {st_lat:.5}&deg;, {st_lon:.5}&deg;, {st_h:.1} M</div>
+  <section class="grid" style="grid-template-columns: 1fr;">
+    <div class="card">
+      <h2>Visible satellites at first epoch</h2>
+      <table>
+        <thead><tr><th>PRN</th><th>Elevation</th><th>Azimuth</th><th>Residual</th><th>Clock</th></tr></thead>
+        <tbody>{sat_table_rows}</tbody>
+      </table>
     </div>
+  </section>
 
-    <div class="sec-bar">
-      <span>02 / VALIDATION METRICS (LOCAL ENU VS GROUND TRUTH)</span>
-      <span>ELEVATION MASK: 10.0&deg;</span>
-    </div>
-
-    <div class="metrics-strip">
-{metrics_grid_html}
-    </div>
-
-    <div class="lower-split">
-      <div class="pane">
-        <div class="pane-head">
-          <span>03 / ENU POSITION ERROR SERIES</span>
-          <div class="legend">
-            <span class="leg-e">EAST</span>
-            <span class="leg-n">NORTH</span>
-            <span class="leg-u">UP</span>
-          </div>
-        </div>
-        {enu_svg}
+  <section class="card">
+    <h2>Load local RINEX files</h2>
+    <div class="loader-grid">
+      <div>
+        <label for="obs-file">Observation file</label>
+        <input id="obs-file" type="file" accept=".rnx,.obs,.26o,.25o,.24o,.o,.txt" />
       </div>
-
-      <div class="pane">
-        <div class="pane-head">
-          <span>04 / ACTIVE GPS SATELLITES (EPOCH 1)</span>
-          <span style="color:var(--dim)">N = {sat_count}</span>
-        </div>
-        <table>
-          <thead>
-            <tr><th>PRN</th><th>SUB-SAT LAT/LON</th><th>ALT</th><th>EL</th><th>AZ</th><th>CLK BIAS</th></tr>
-          </thead>
-          <tbody>
-{sat_table_rows}
-          </tbody>
-        </table>
+      <div>
+        <label for="nav-file">Orbit BRDC file</label>
+        <input id="nav-file" type="file" accept=".rnx,.nav,.26n,.25n,.n" />
+      </div>
+      <div>
+        <label for="device-mode">Device profile</label>
+        <select id="device-mode">
+          <option value="station">Geodetic station</option>
+          <option value="phone">Smartphone L1/L5 log</option>
+          <option value="other">Other rover / embedded</option>
+        </select>
       </div>
     </div>
+    <button class="action-btn" id="check-btn" type="button">Check files &amp; build command</button>
+    <div class="status" id="file-status"></div>
+  </section>
+</div>
 
-    <div class="sheet-foot">
-      <span>ENGINE: NORDIC-GNSS v{version}</span>
-      <span>ECEF: ({st_x:.2}, {st_y:.2}, {st_z:.2}) M</span>
-    </div>
-  </div>
+<script>
+(() => {{
+  const MODE_INFO = {{
+    v1: {{ color: "#b45309", flag: "--v1", text: "V1 runs bare GPS L1 SPP with no atmosphere, Sagnac, or relativity corrections." }},
+    v2: {{ color: "#1d4ed8", flag: "--v2", text: "V2 runs full physics WLS with Sagnac, relativity, Saastamoinen troposphere, and dual-frequency L1/L2." }},
+    v3: {{ color: "#15803d", flag: "--v3", text: "V3 runs the 8-state EKF with Doppler velocity, Joseph covariance update, and Klobuchar L1." }},
+  }};
 
-  <script src="https://cdn.jsdelivr.net/npm/three@0.146.0/build/three.min.js"></script>
-  <script src="https://cdn.jsdelivr.net/npm/three@0.146.0/examples/js/controls/OrbitControls.js"></script>
-  <script>
-    const station = {{
-      name: "{escaped_label}",
-      x: {st_tx:.6}, y: {st_ty:.6}, z: {st_tz:.6}
-    }};
-    const satellites = [
-{sat_js_items}
-    ];
+  let activeMode = "{active_mode}";
+  const btns = document.querySelectorAll(".mode-btn");
+  const note = document.getElementById("mode-note");
 
-    const container = document.getElementById('globe-canvas');
-    const labelsLayer = document.getElementById('labels-layer');
+  function setMode(m) {{
+    activeMode = m;
+    document.documentElement.style.setProperty("--accent", MODE_INFO[m].color);
+    btns.forEach(b => b.classList.toggle("active", b.dataset.mode === m));
+    note.textContent = MODE_INFO[m].text;
+  }}
+  btns.forEach(b => b.addEventListener("click", () => setMode(b.dataset.mode)));
+  setMode(activeMode);
 
-    const scene = new THREE.Scene();
-    const camera = new THREE.PerspectiveCamera(40, container.clientWidth / container.clientHeight, 0.01, 150);
-
-    const renderer = new THREE.WebGLRenderer({{ antialias: true, alpha: false }});
-    renderer.setClearColor(0x060606, 1);
-    renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2));
-    renderer.setSize(container.clientWidth, container.clientHeight);
-    container.appendChild(renderer.domElement);
-
-    const controls = new THREE.OrbitControls(camera, renderer.domElement);
-    controls.enableDamping = true;
-    controls.dampingFactor = 0.06;
-    controls.minDistance = 1.08;
-    controls.maxDistance = 24.0;
-    controls.autoRotate = true;
-    controls.autoRotateSpeed = 0.35;
-
-    scene.add(new THREE.AmbientLight(0xffffff, 0.95));
-    const sun = new THREE.DirectionalLight(0xffffff, 0.45);
-    sun.position.set(10, 8, 10);
-    scene.add(sun);
-
-    // Subtle monochrome starfield
-    const starCount = 900;
-    const starPos = new Float32Array(starCount * 3);
-    for (let i = 0; i < starCount; i++) {{
-      const r = 38 + Math.random() * 40;
-      const theta = Math.random() * Math.PI * 2;
-      const phi = Math.acos(2 * Math.random() - 1);
-      starPos[i * 3]     = r * Math.sin(phi) * Math.cos(theta);
-      starPos[i * 3 + 1] = r * Math.cos(phi);
-      starPos[i * 3 + 2] = r * Math.sin(phi) * Math.sin(theta);
-    }}
-    const starGeo = new THREE.BufferGeometry();
-    starGeo.setAttribute('position', new THREE.BufferAttribute(starPos, 3));
-    scene.add(new THREE.Points(starGeo, new THREE.PointsMaterial({{ color: 0x8a8a85, size: 0.075, transparent: true, opacity: 0.65 }})));
-
-    // 3D Earth sphere (radius = 1.0 = WGS84 semi-major axis)
-    const texLoader = new THREE.TextureLoader();
-    texLoader.setCrossOrigin('anonymous');
-    const nightTex = texLoader.load('https://cdn.jsdelivr.net/npm/three-globe@2.31.1/example/img/earth-night.jpg');
-    const dayTex = texLoader.load('https://cdn.jsdelivr.net/npm/three-globe@2.31.1/example/img/earth-blue-marble.jpg');
-
-    const earthMat = new THREE.MeshPhongMaterial({{
-      map: nightTex,
-      specular: new THREE.Color(0x181818),
-      shininess: 6
+  const tip = document.getElementById("sat-tip");
+  document.querySelectorAll(".sat-node").forEach(node => {{
+    node.addEventListener("mousemove", ev => {{
+      tip.style.display = "block";
+      tip.style.left = (ev.clientX + 14) + "px";
+      tip.style.top = (ev.clientY + 14) + "px";
+      tip.innerHTML =
+        "<strong>" + node.dataset.prn + "</strong><br>" +
+        "Elev: " + node.dataset.el + "&deg;<br>" +
+        "Azim: " + node.dataset.az + "&deg;<br>" +
+        "Alt: " + node.dataset.alt + " km<br>" +
+        "Res: " + node.dataset.res;
     }});
-    scene.add(new THREE.Mesh(new THREE.SphereGeometry(1.0, 64, 64), earthMat));
+    node.addEventListener("mouseleave", () => {{ tip.style.display = "none"; }});
+  }});
 
-    // Restrained limb edge highlight
-    const limbMat = new THREE.ShaderMaterial({{
-      vertexShader: `
-        varying vec3 vNormal;
-        void main() {{
-          vNormal = normalize(normalMatrix * normal);
-          gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0);
-        }}
-      `,
-      fragmentShader: `
-        varying vec3 vNormal;
-        void main() {{
-          float intensity = pow(0.62 - dot(vNormal, vec3(0.0, 0.0, 1.0)), 3.6);
-          gl_FragColor = vec4(0.55, 0.72, 0.88, 1.0) * intensity * 0.55;
-        }}
-      `,
-      blending: THREE.AdditiveBlending,
-      side: THREE.BackSide,
-      transparent: true
-    }});
-    scene.add(new THREE.Mesh(new THREE.SphereGeometry(1.05, 64, 64), limbMat));
+  function dayOfYear(y, m, d) {{
+    const start = Date.UTC(y, 0, 1);
+    const cur = Date.UTC(y, m - 1, d);
+    return Math.floor((cur - start) / 86400000) + 1;
+  }}
 
-    // Equatorial GPS orbital shell reference ring (4.17 R_E)
-    const ringGeo = new THREE.RingGeometry(4.162, 4.170, 128);
-    const ringMat = new THREE.MeshBasicMaterial({{ color: 0x525252, side: THREE.DoubleSide, transparent: true, opacity: 0.3 }});
-    const ring = new THREE.Mesh(ringGeo, ringMat);
-    ring.rotation.x = Math.PI / 2;
-    scene.add(ring);
-
-    // Distance-scaled pinpoint markers (unit sphere scaled every frame by camera distance!)
-    const unitSphere = new THREE.SphereGeometry(1.0, 16, 16);
-    const scaledMarkers = [];
-
-    const stVec = new THREE.Vector3(station.x, station.y, station.z);
-    const stMesh = new THREE.Mesh(unitSphere, new THREE.MeshBasicMaterial({{ color: 0x5eead4 }}));
-    stMesh.position.copy(stVec);
-    scene.add(stMesh);
-    scaledMarkers.push({{ mesh: stMesh, factor: 0.0052, minR: 0.0012, maxR: 0.04 }});
-
-    const trackedLabels = [];
-    function addLabel(text, vec3, cssClass) {{
-      const el = document.createElement('div');
-      el.className = 'lbl ' + cssClass;
-      el.textContent = text;
-      labelsLayer.appendChild(el);
-      trackedLabels.push({{ el, pos: vec3.clone() }});
-    }}
-    addLabel(station.name, stVec, 'lbl-station');
-
-    const satMat = new THREE.MeshBasicMaterial({{ color: 0xff6b2b }});
-    const beamMat = new THREE.LineBasicMaterial({{ color: 0xff6b2b, transparent: true, opacity: 0.36 }});
-
-    satellites.forEach(s => {{
-      const sv = new THREE.Vector3(s.x, s.y, s.z);
-      const mesh = new THREE.Mesh(unitSphere, satMat);
-      mesh.position.copy(sv);
-      scene.add(mesh);
-      scaledMarkers.push({{ mesh, factor: 0.0062, minR: 0.004, maxR: 0.07 }});
-
-      const beamGeo = new THREE.BufferGeometry().setFromPoints([stVec, sv]);
-      scene.add(new THREE.Line(beamGeo, beamMat));
-
-      addLabel(s.prn, sv, 'lbl-sat');
-    }});
-
-    function resetCamera() {{
-      const dir = stVec.clone().normalize();
-      camera.position.copy(dir.multiplyScalar(9.0).add(new THREE.Vector3(2.2, 1.6, 2.2)));
-      controls.target.set(0, 0, 0);
-      controls.update();
-    }}
-    resetCamera();
-
-    let isNight = true;
-    const btnTex = document.getElementById('btn-texture');
-    btnTex.addEventListener('click', () => {{
-      isNight = !isNight;
-      earthMat.map = isNight ? nightTex : dayTex;
-      earthMat.needsUpdate = true;
-      btnTex.textContent = isNight ? 'MAP: NIGHT' : 'MAP: DAY';
-    }});
-
-    const btnRot = document.getElementById('btn-rotate');
-    btnRot.addEventListener('click', () => {{
-      controls.autoRotate = !controls.autoRotate;
-      btnRot.textContent = controls.autoRotate ? 'SPIN: ON' : 'SPIN: OFF';
-    }});
-
-    document.getElementById('btn-reset').addEventListener('click', resetCamera);
-
-    const proj = new THREE.Vector3();
-    function updateOverlays() {{
-      const w = container.clientWidth;
-      const h = container.clientHeight;
-
-      // Keep markers crisp screen-space pinpoints at every zoom level
-      for (const m of scaledMarkers) {{
-        const dist = camera.position.distanceTo(m.mesh.position);
-        const r = Math.max(m.minR, Math.min(m.maxR, dist * m.factor));
-        m.mesh.scale.setScalar(r);
+  function parseHeaderInfo(text) {{
+    const lines = text.split(/\r?\n/);
+    const info = {{ isObs: false, isNav: false, gpsObs: [], firstDate: null, hasGpsa: false, hasGpsb: false, hasApprox: false }};
+    for (const line of lines) {{
+      if (line.includes("END OF HEADER")) break;
+      const lbl = line.slice(60).trim();
+      if (lbl === "RINEX VERSION / TYPE") {{
+        if (line.includes("OBSERVATION DATA")) info.isObs = true;
+        if (line.includes("NAV DATA") || line.includes("NAVIGATION DATA")) info.isNav = true;
       }}
-
-      for (const item of trackedLabels) {{
-        proj.copy(item.pos).project(camera);
-        if (proj.z > 1.0) {{
-          item.el.style.display = 'none';
-          continue;
+      if (lbl === "APPROX POSITION XYZ") {{
+        const vals = line.slice(0, 60).trim().split(/\s+/).map(Number);
+        if (vals.length === 3 && Math.hypot(vals[0], vals[1], vals[2]) > 1000000) info.hasApprox = true;
+      }}
+      if (lbl === "SYS / # / OBS TYPES" && line.startsWith("G")) {{
+        info.gpsObs.push(...line.slice(6, 60).trim().split(/\s+/).filter(Boolean));
+      }}
+      if (lbl === "TIME OF FIRST OBS") {{
+        const p = line.slice(0, 43).trim().split(/\s+/).map(Number);
+        if (p.length >= 3 && !p.some(Number.isNaN)) {{
+          info.firstDate = {{ y: p[0], m: p[1], d: p[2], h: p[3] || 0, doy: String(dayOfYear(p[0], p[1], p[2])).padStart(3, "0") }};
         }}
-        item.el.style.display = 'block';
-        item.el.style.left = ((proj.x * 0.5 + 0.5) * w).toFixed(1) + 'px';
-        item.el.style.top = ((-proj.y * 0.5 + 0.5) * h).toFixed(1) + 'px';
+      }}
+      if (lbl === "IONOSPHERIC CORR") {{
+        if (line.startsWith("GPSA")) info.hasGpsa = true;
+        if (line.startsWith("GPSB")) info.hasGpsb = true;
       }}
     }}
+    return info;
+  }}
 
-    window.addEventListener('resize', () => {{
-      camera.aspect = container.clientWidth / container.clientHeight;
-      camera.updateProjectionMatrix();
-      renderer.setSize(container.clientWidth, container.clientHeight);
-    }});
+  function extractNavDateFromName(name) {{
+    const m = name.match(/(\d{{4}})(\d{{3}})\d{{4}}/);
+    if (!m) return null;
+    return {{ y: Number(m[1]), doy: m[2] }};
+  }}
 
-    function animate() {{
-      requestAnimationFrame(animate);
-      controls.update();
-      updateOverlays();
-      renderer.render(scene, camera);
+  document.getElementById("check-btn").addEventListener("click", async () => {{
+    const status = document.getElementById("file-status");
+    const obsFile = document.getElementById("obs-file").files[0];
+    const navFile = document.getElementById("nav-file").files[0];
+    const device = document.getElementById("device-mode").value;
+    const errors = [];
+    const notes = [];
+
+    if (!obsFile) errors.push("Missing observation file. Choose a RINEX .rnx, .obs, or .26o file.");
+    if (!navFile) errors.push("Missing BRDC orbit file. Download the matching UTC day from https://igs.bkg.bund.de/root_ftp/IGS/BRDC/");
+
+    if (obsFile && navFile) {{
+      const obsHead = await obsFile.slice(0, 65536).text();
+      const navHead = await navFile.slice(0, 65536).text();
+      const obs = parseHeaderInfo(obsHead);
+      const nav = parseHeaderInfo(navHead);
+
+      if (!obs.isObs) errors.push("Observation file header is missing RINEX OBSERVATION DATA.");
+      if (!nav.isNav) errors.push("Orbit file header is missing RINEX NAV DATA.");
+
+      if (obs.firstDate) {{
+        const brdcUrl = "https://igs.bkg.bund.de/root_ftp/IGS/BRDC/" + obs.firstDate.y + "/" + obs.firstDate.doy + "/";
+        const navDate = extractNavDateFromName(navFile.name);
+        if (navDate && (navDate.y !== obs.firstDate.y || navDate.doy !== obs.firstDate.doy)) {{
+          errors.push(
+            "Date mismatch. Observation starts on " + obs.firstDate.y + " DOY " + obs.firstDate.doy +
+            " at " + String(obs.firstDate.h).padStart(2, "0") + ":00 UTC, but BRDC file is " +
+            navDate.y + " DOY " + navDate.doy + ". Download BRDC00IGS_R_" + obs.firstDate.y +
+            obs.firstDate.doy + "0000_01D_MN.rnx.gz from <a href=\"" + brdcUrl + "\" target=\"_blank\">" + brdcUrl + "</a>"
+          );
+        }}
+        if (activeMode === "v2" && !obs.gpsObs.some(c => c.startsWith("C2"))) {{
+          errors.push("V2 requires GPS L2 pseudorange observations, but this file does not list C2W/C2L/C2X/C2S/C2P. Use V1 or V3 for L1-only or phone logs.");
+        }}
+        if (activeMode === "v3" && !obs.gpsObs.includes("D1C")) {{
+          notes.push("D1C Doppler is absent; V3 will run pseudorange-only updates.");
+        }}
+        if ((!nav.hasGpsa || !nav.hasGpsb) && activeMode !== "v2") {{
+          notes.push("GPSA/GPSB Klobuchar coefficients not found in BRDC header; L1 ionospheric correction will be skipped.");
+        }}
+        if (device === "phone" && !obs.hasApprox) {{
+          notes.push("Phone profile selected: --v3 --dynamic will be used.");
+        }}
+      }} else {{
+        errors.push("Missing TIME OF FIRST OBS in observation header.");
+      }}
+
+      const presetFlag = activeMode === "v3"
+        ? (device === "station" && obs.hasApprox ? " --static" : " --dynamic")
+        : "";
+      const cmd = "cargo run --release -- data/raw/" + obsFile.name + " data/raw/" + navFile.name + " " + MODE_INFO[activeMode].flag + presetFlag;
+
+      if (errors.length > 0) {{
+        status.className = "status error";
+        status.innerHTML = "<strong>Validation failed</strong><br>" + errors.join("<br>");
+      }} else {{
+        status.className = "status ok";
+        status.innerHTML = "<strong>Files look compatible.</strong>" +
+          (notes.length ? "<br>" + notes.join("<br>") : "") +
+          "<div class=\"cmd\">" + cmd + "</div>";
+      }}
+      return;
     }}
-    animate();
-  </script>
+
+    status.className = "status error";
+    status.innerHTML = "<strong>Missing files</strong><br>" + errors.join("<br>");
+  }});
+}})();
+</script>
 </body>
-</html>
-"##,
-        escaped_label = escaped_label,
-        escaped_phase = escaped_phase,
-        version = env!("CARGO_PKG_VERSION"),
-        solved = records.len(),
-        epochs_total = epochs_total,
-        metrics_grid_html = metrics_grid_html,
-        enu_svg = enu_svg,
-        sat_count = first.solution.satellites.len(),
-        sat_table_rows = sat_table_rows,
-        st_lat = station_geo.lat_deg(),
-        st_lon = station_geo.lon_deg(),
-        st_h = station_geo.height_m,
-        st_x = station_ecef.x,
-        st_y = station_ecef.y,
-        st_z = station_ecef.z,
-        st_tx = st_tx,
-        st_ty = st_ty,
-        st_tz = st_tz,
-        sat_js_items = sat_js_items,
+</html>"##,
+        station_geo.lat_deg(),
+        station_geo.lon_deg(),
+        station_geo.height_m
     );
 
     fs::write(path, html)
 }
 
-/// Renders a crisp self-contained SVG chart of East, North, and Up error over time.
-fn build_enu_svg(records: &[EpochRecord]) -> String {
-    let valid: Vec<(usize, f64, f64, f64)> = records
-        .iter()
-        .enumerate()
-        .filter_map(|(i, r)| r.enu_error.map(|e| (i, e.east_m, e.north_m, e.up_m)))
-        .collect();
-
-    if valid.len() < 2 {
-        return "<p style=\"color:#e4e4e2;font-size:11px\">Not enough validated epochs to plot ENU series.</p>"
-            .to_string();
+fn detect_active_mode(phase_label: &str) -> &'static str {
+    let upper = phase_label.to_ascii_uppercase();
+    if upper.contains("03") || upper.contains("EKF") {
+        "v3"
+    } else if upper.contains("01") || upper.contains("BARE") {
+        "v1"
+    } else {
+        "v2"
     }
+}
 
-    let step = (valid.len() / 300).max(1);
-    let sampled: Vec<(usize, f64, f64, f64)> = valid.iter().step_by(step).copied().collect();
-
-    let mut min_v = 0.0_f64;
-    let mut max_v = 0.0_f64;
-    for &(_, e, n, u) in &sampled {
-        for v in [e, n, u] {
-            if v < min_v {
-                min_v = v;
-            }
-            if v > max_v {
-                max_v = v;
-            }
+fn build_enu_svg(records: &[EpochRecord]) -> String {
+    let mut east = Vec::new();
+    let mut north = Vec::new();
+    let mut up = Vec::new();
+    for rec in records {
+        if let Some(enu) = rec.enu_error {
+            east.push(enu.east_m);
+            north.push(enu.north_m);
+            up.push(enu.up_m);
         }
     }
-    let pad = ((max_v - min_v) * 0.12).max(2.0);
-    let y_min = (min_v - pad).floor();
-    let y_max = (max_v + pad).ceil();
-    let y_span = (y_max - y_min).max(1.0);
-
-    let width = 640.0;
-    let height = 240.0;
-    let ml = 44.0;
-    let mr = 10.0;
-    let mt = 10.0;
-    let mb = 24.0;
-    let pw = width - ml - mr;
-    let ph = height - mt - mb;
-
-    let map_x = |idx: usize| -> f64 { ml + (idx as f64 / (sampled.len() - 1) as f64) * pw };
-    let map_y = |v: f64| -> f64 { mt + ((y_max - v) / y_span) * ph };
-
-    let mut pts_e = String::new();
-    let mut pts_n = String::new();
-    let mut pts_u = String::new();
-
-    for (k, &(_, e, n, u)) in sampled.iter().enumerate() {
-        let x = map_x(k);
-        let _ = write!(pts_e, "{:.1},{:.1} ", x, map_y(e));
-        let _ = write!(pts_n, "{:.1},{:.1} ", x, map_y(n));
-        let _ = write!(pts_u, "{:.1},{:.1} ", x, map_y(u));
+    if east.is_empty() {
+        return "<p style=\"color:#52616e;font-size:13px;\">No reference coordinates available for ENU error plot.</p>".to_string();
     }
 
-    let zero_y = map_y(0.0);
-    let mid_y = mt + ph * 0.5;
-    let mid_val = (y_max + y_min) * 0.5;
+    let max_abs = east
+        .iter()
+        .chain(north.iter())
+        .chain(up.iter())
+        .copied()
+        .map(f64::abs)
+        .fold(0.0_f64, f64::max)
+        .max(1.0);
+
+    let width = 640.0_f64;
+    let height = 260.0_f64;
+    let pad_l = 44.0_f64;
+    let pad_r = 14.0_f64;
+    let pad_t = 18.0_f64;
+    let pad_b = 26.0_f64;
+    let mid_y = pad_t + (height - pad_t - pad_b) * 0.5;
+    let half_h = (height - pad_t - pad_b) * 0.5;
+    let inner_w = width - pad_l - pad_r;
+    let denom = (east.len().saturating_sub(1)).max(1) as f64;
+
+    let make_line = |vals: &[f64]| -> String {
+        let mut pts = String::with_capacity(vals.len() * 12);
+        for (i, &v) in vals.iter().enumerate() {
+            let x = pad_l + (i as f64 / denom) * inner_w;
+            let y = mid_y - (v / max_abs).clamp(-1.0, 1.0) * half_h;
+            if i > 0 {
+                pts.push(' ');
+            }
+            let _ = write!(pts, "{x:.1},{y:.1}");
+        }
+        pts
+    };
 
     format!(
-        r##"<svg viewBox="0 0 {width} {height}" style="width:100%;height:auto;display:block;">
-  <rect x="{ml}" y="{mt}" width="{pw}" height="{ph}" fill="#0a0a0a" stroke="#232323" />
-  <line x1="{ml}" y1="{mid_y:.1}" x2="{x_end}" y2="{mid_y:.1}" stroke="#1a1a1a" stroke-width="1" />
-  <line x1="{ml}" y1="{zero_y:.1}" x2="{x_end}" y2="{zero_y:.1}" stroke="#444444" stroke-dasharray="3 3" stroke-width="1" />
-  <text x="38" y="{y_top_txt}" fill="#e4e4e2" font-size="10" font-family="monospace" text-anchor="end">{y_max:.0}m</text>
-  <text x="38" y="{mid_y:.1}" fill="#e4e4e2" font-size="10" font-family="monospace" text-anchor="end">{mid_val:.0}m</text>
-  <text x="38" y="{y_bot_txt}" fill="#e4e4e2" font-size="10" font-family="monospace" text-anchor="end">{y_min:.0}m</text>
-  <text x="{ml}" y="{x_lbl_y}" fill="#e4e4e2" font-size="10" font-family="monospace">EP 0001</text>
-  <text x="{x_end}" y="{x_lbl_y}" fill="#e4e4e2" font-size="10" font-family="monospace" text-anchor="end">EP {total_ep:04}</text>
-  <polyline fill="none" stroke="#93c5fd" stroke-width="1.3" stroke-opacity="0.85" points="{pts_u}" />
-  <polyline fill="none" stroke="#ff6b2b" stroke-width="1.5" stroke-opacity="0.95" points="{pts_e}" />
-  <polyline fill="none" stroke="#5eead4" stroke-width="1.3" stroke-opacity="0.88" points="{pts_n}" />
-</svg>"##,
-        x_end = ml + pw,
-        y_top_txt = mt + 10.0,
-        y_bot_txt = mt + ph - 2.0,
-        x_lbl_y = height - 6.0,
-        total_ep = records.len(),
+        "<svg class=\"enu-svg\" viewBox=\"0 0 {width} {height}\" xmlns=\"http://www.w3.org/2000/svg\">\
+         <rect x=\"{pad_l}\" y=\"{pad_t}\" width=\"{inner_w}\" height=\"{}\" fill=\"#f7f4ed\" stroke=\"#cfc7b4\" stroke-width=\"1\"/>\
+         <line x1=\"{pad_l}\" y1=\"{mid_y:.1}\" x2=\"{}\" y2=\"{mid_y:.1}\" stroke=\"#8c959f\" stroke-width=\"1\" stroke-dasharray=\"4 4\"/>\
+         <text x=\"38\" y=\"{}\" text-anchor=\"end\" font-family=\"Consolas,monospace\" font-size=\"10\" fill=\"#52616e\">+{max_abs:.1}</text>\
+         <text x=\"38\" y=\"{}\" text-anchor=\"end\" font-family=\"Consolas,monospace\" font-size=\"10\" fill=\"#52616e\">0</text>\
+         <text x=\"38\" y=\"{}\" text-anchor=\"end\" font-family=\"Consolas,monospace\" font-size=\"10\" fill=\"#52616e\">-{max_abs:.1}</text>\
+         <polyline fill=\"none\" stroke=\"#15803d\" stroke-width=\"1.4\" opacity=\"0.85\" points=\"{}\"/>\
+         <polyline fill=\"none\" stroke=\"#1d4ed8\" stroke-width=\"1.4\" opacity=\"0.9\" points=\"{}\"/>\
+         <polyline fill=\"none\" stroke=\"#b45309\" stroke-width=\"1.4\" opacity=\"0.9\" points=\"{}\"/>\
+         </svg>",
+        height - pad_t - pad_b,
+        width - pad_r,
+        pad_t + 8.0,
+        mid_y + 3.0,
+        height - pad_b,
+        make_line(&up),
+        make_line(&north),
+        make_line(&east),
     )
 }
 
 fn html_escape(input: &str) -> String {
-    input
-        .replace('&', "&amp;")
-        .replace('<', "&lt;")
-        .replace('>', "&gt;")
-        .replace('"', "&quot;")
+    let mut out = String::with_capacity(input.len());
+    for ch in input.chars() {
+        match ch {
+            '&' => out.push_str("&amp;"),
+            '<' => out.push_str("&lt;"),
+            '>' => out.push_str("&gt;"),
+            '"' => out.push_str("&quot;"),
+            '\'' => out.push_str("&#39;"),
+            _ => out.push(ch),
+        }
+    }
+    out
 }
