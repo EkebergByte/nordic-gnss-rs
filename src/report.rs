@@ -35,6 +35,7 @@ pub fn write_comparison_html_report(
         ));
     }
 
+    let mut sat_rays = String::new();
     let mut sat_svg_nodes = String::new();
     let mut sat_table_rows = String::new();
 
@@ -65,6 +66,21 @@ pub fn write_comparison_html_report(
         } else {
             "—".to_string()
         };
+        let ray_color = if !residual_m.is_finite() {
+            "#94a3b8"
+        } else if residual_m.abs() < 1.5 {
+            "#15803d"
+        } else if residual_m.abs() < 4.0 {
+            "#b45309"
+        } else {
+            "#9f1239"
+        };
+
+        let _ = writeln!(
+            sat_rays,
+            "<line class=\"sat-ray\" data-prn=\"G{prn:02}\" x1=\"190\" y1=\"190\" x2=\"{sx:.1}\" y2=\"{sy:.1}\" stroke=\"{ray_color}\" stroke-width=\"1.2\" stroke-opacity=\"0.55\" stroke-dasharray=\"3 3\"/>",
+            prn = sat.prn
+        );
 
         let _ = writeln!(
             sat_svg_nodes,
@@ -87,9 +103,37 @@ pub fn write_comparison_html_report(
 
         let _ = writeln!(
             sat_table_rows,
-            "<tr><td class=\"prn\">G{:02}</td><td>{:.1}&deg;</td><td>{:.1}&deg;</td><td>{}</td><td>{:+.2} &micro;s</td></tr>",
-            sat.prn, el_deg, az_deg, res_str, clock_us
+            "<tr class=\"sat-row\" data-prn=\"G{prn:02}\"><td class=\"prn\">G{prn:02}</td><td>{el_deg:.1}&deg;</td><td>{az_deg:.1}&deg;</td><td><span class=\"res-dot\" style=\"background:{ray_color}\"></span>{res_str}</td><td>{clock_us:+.2} &micro;s</td></tr>",
+            prn = sat.prn
         );
+    }
+
+    let mut compass_ticks = String::new();
+    for deg in (0..360).step_by(15) {
+        let rad = (deg as f64).to_radians();
+        let is_cardinal = deg % 90 == 0;
+        let is_major = deg % 30 == 0;
+        let r_in = 142.0_f64;
+        let r_out = if is_major { 149.0 } else { 146.0 };
+        let x1 = 190.0 + r_in * rad.sin();
+        let y1 = 190.0 - r_in * rad.cos();
+        let x2 = 190.0 + r_out * rad.sin();
+        let y2 = 190.0 - r_out * rad.cos();
+        let stroke = if is_major { "#1b2a36" } else { "#8b949e" };
+        let sw = if is_major { 1.1 } else { 0.8 };
+        let _ = writeln!(
+            compass_ticks,
+            "<line x1=\"{x1:.1}\" y1=\"{y1:.1}\" x2=\"{x2:.1}\" y2=\"{y2:.1}\" stroke=\"{stroke}\" stroke-width=\"{sw}\"/>"
+        );
+        if is_major && !is_cardinal {
+            let r_lbl = 161.0_f64;
+            let lx = 190.0 + r_lbl * rad.sin();
+            let ly = 190.0 - r_lbl * rad.cos() + 3.2;
+            let _ = writeln!(
+                compass_ticks,
+                "<text x=\"{lx:.1}\" y=\"{ly:.1}\" text-anchor=\"middle\" font-family=\"Consolas,monospace\" font-size=\"9.5\" fill=\"#52616e\">{deg}&deg;</text>"
+            );
+        }
     }
 
     let mut templates_html = String::new();
@@ -297,20 +341,49 @@ pub fn write_comparison_html_report(
     border-bottom: 1px solid var(--rule);
     padding-bottom: 6px;
   }}
-  .sky-wrap {{ position: relative; display: flex; justify-content: center; }}
-  .sky-wrap svg {{ width: min(100%, 520px); height: auto; display: block; }}
-  .sat-node {{ cursor: pointer; }}
-  .sat-node:hover circle {{ r: 2.3; }}
-  .sat-lbl {{
+  .sky-grid {{
+    display: grid;
+    grid-template-columns: minmax(360px, 470px) 1fr;
+    gap: 24px;
+    align-items: center;
+  }}
+  @media (max-width: 900px) {{
+    .sky-grid {{ grid-template-columns: 1fr; }}
+  }}
+  .sky-col {{ display: flex; flex-direction: column; align-items: center; }}
+  .sky-wrap {{ position: relative; display: flex; justify-content: center; width: 100%; }}
+  .sky-wrap svg {{ width: min(100%, 460px); height: auto; display: block; }}
+  .sky-legend {{
+    display: flex;
+    flex-wrap: wrap;
+    justify-content: center;
+    gap: 14px;
+    margin-top: 8px;
     font-family: "Consolas", "Lucida Console", monospace;
     font-size: 11.5px;
+    color: var(--muted);
+  }}
+  .sky-legend i {{ display: inline-block; width: 9px; height: 9px; border-radius: 50%; margin-right: 5px; vertical-align: middle; }}
+  .sat-node {{ cursor: pointer; transition: opacity 0.15s ease; }}
+  .sat-node.dim {{ opacity: 0.3; }}
+  .sat-node.hl circle {{ r: 2.5; }}
+  .sat-node.hl rect {{ stroke-width: 1.5; }}
+  .sat-ray {{ transition: stroke-opacity 0.15s ease, stroke-width 0.15s ease; }}
+  .sat-ray.dim {{ stroke-opacity: 0.12; }}
+  .sat-ray.hl {{ stroke-opacity: 0.95; stroke-width: 2.3; }}
+  .sat-lbl {{
+    font-family: "Consolas", "Lucida Console", monospace;
+    font-size: 11px;
     font-weight: 700;
     fill: var(--ink);
     paint-order: stroke;
     stroke: #f7f4ed;
-    stroke-width: 3.2px;
+    stroke-width: 3px;
     stroke-linejoin: round;
   }}
+  .sat-row {{ cursor: pointer; transition: background 0.12s ease; }}
+  .sat-row:hover, .sat-row.hl {{ background: rgba(29, 78, 216, 0.08); }}
+  .res-dot {{ display: inline-block; width: 8px; height: 8px; border-radius: 50%; margin-right: 7px; vertical-align: middle; }}
   #sat-tip {{
     position: fixed;
     display: none;
@@ -480,31 +553,52 @@ pub fn write_comparison_html_report(
     </div>
 
     <div class="card">
-      <div class="sky-wrap">
-        <svg viewBox="0 0 380 380" width="520" height="520" xmlns="http://www.w3.org/2000/svg">
-          <circle cx="190" cy="190" r="142" fill="#f7f4ed" stroke="#1b2a36" stroke-width="1.3"/>
-          <circle cx="190" cy="190" r="95" fill="none" stroke="#c8bfa9" stroke-width="1" stroke-dasharray="4 4"/>
-          <circle cx="190" cy="190" r="47" fill="none" stroke="#c8bfa9" stroke-width="1" stroke-dasharray="4 4"/>
-          <line x1="48" y1="190" x2="332" y2="190" stroke="#cfc7b4" stroke-width="1"/>
-          <line x1="190" y1="48" x2="190" y2="332" stroke="#cfc7b4" stroke-width="1"/>
-          <text x="190" y="34" text-anchor="middle" font-family="Palatino,Georgia,serif" font-size="15" font-weight="700" fill="#1b2a36">N</text>
-          <text x="348" y="195" text-anchor="middle" font-family="Palatino,Georgia,serif" font-size="15" font-weight="700" fill="#1b2a36">E</text>
-          <text x="190" y="355" text-anchor="middle" font-family="Palatino,Georgia,serif" font-size="15" font-weight="700" fill="#1b2a36">S</text>
-          <text x="32" y="195" text-anchor="middle" font-family="Palatino,Georgia,serif" font-size="15" font-weight="700" fill="#1b2a36">W</text>
-          <text x="196" y="146" font-family="Consolas,monospace" font-size="11" fill="#52616e">60&deg;</text>
-          <text x="196" y="98" font-family="Consolas,monospace" font-size="11" fill="#52616e">30&deg;</text>
-          {sat_svg_nodes}
-        </svg>
+      <div class="sky-grid">
+        <div class="sky-col">
+          <div class="sky-wrap">
+            <svg viewBox="0 0 380 380" width="460" height="460" xmlns="http://www.w3.org/2000/svg">
+              <defs>
+                <radialGradient id="skyGrad" cx="50%" cy="50%" r="50%">
+                  <stop offset="0%" stop-color="#fcfaf5"/>
+                  <stop offset="72%" stop-color="#f4efe3"/>
+                  <stop offset="100%" stop-color="#e9e1cf"/>
+                </radialGradient>
+              </defs>
+              <circle cx="190" cy="190" r="142" fill="url(#skyGrad)"/>
+              <circle cx="190" cy="190" r="134.1" fill="none" stroke="rgba(27,42,54,0.08)" stroke-width="15.8"/>
+              <circle cx="190" cy="190" r="126.2" fill="none" stroke="#b9b09c" stroke-width="0.9" stroke-dasharray="3 3"/>
+              <circle cx="190" cy="190" r="142" fill="none" stroke="#1b2a36" stroke-width="1.5"/>
+              <circle cx="190" cy="190" r="95" fill="none" stroke="#c0b69f" stroke-width="1" stroke-dasharray="4 4"/>
+              <circle cx="190" cy="190" r="47" fill="none" stroke="#c0b69f" stroke-width="1" stroke-dasharray="4 4"/>
+              <line x1="48" y1="190" x2="332" y2="190" stroke="#c8bfa9" stroke-width="1"/>
+              <line x1="190" y1="48" x2="190" y2="332" stroke="#c8bfa9" stroke-width="1"/>
+              {compass_ticks}
+              <text x="190" y="25" text-anchor="middle" font-family="Palatino,Georgia,serif" font-size="15" font-weight="700" fill="#1b2a36">N</text>
+              <text x="357" y="195" text-anchor="middle" font-family="Palatino,Georgia,serif" font-size="15" font-weight="700" fill="#1b2a36">E</text>
+              <text x="190" y="366" text-anchor="middle" font-family="Palatino,Georgia,serif" font-size="15" font-weight="700" fill="#1b2a36">S</text>
+              <text x="23" y="195" text-anchor="middle" font-family="Palatino,Georgia,serif" font-size="15" font-weight="700" fill="#1b2a36">W</text>
+              <text x="195" y="146" font-family="Consolas,monospace" font-size="10.5" fill="#52616e">60&deg;</text>
+              <text x="195" y="98" font-family="Consolas,monospace" font-size="10.5" fill="#52616e">30&deg;</text>
+              <text x="195" y="62" font-family="Consolas,monospace" font-size="9" fill="#6b7280">10&deg;</text>
+              {sat_rays}
+              <circle cx="190" cy="190" r="3.4" fill="#1b2a36"/>
+              {sat_svg_nodes}
+            </svg>
+          </div>
+          <div class="sky-legend">
+            <span><i style="background:#15803d"></i>&lt; 1.5 m</span>
+            <span><i style="background:#b45309"></i>1.5–4 m</span>
+            <span><i style="background:#9f1239"></i>&ge; 4 m</span>
+            <span><i style="background:rgba(27,42,54,0.2)"></i>mask &lt; 10&deg;</span>
+          </div>
+        </div>
+        <div class="sky-table-wrap">
+          <table>
+            <thead><tr><th>PRN</th><th>Elev</th><th>Azim</th><th>Residual</th><th>Clock</th></tr></thead>
+            <tbody>{sat_table_rows}</tbody>
+          </table>
+        </div>
       </div>
-    </div>
-  </section>
-
-  <section class="grid" style="grid-template-columns: 1fr;">
-    <div class="card">
-      <table>
-        <thead><tr><th>PRN</th><th>Elevation</th><th>Azimuth</th><th>Residual</th><th>Clock</th></tr></thead>
-        <tbody>{sat_table_rows}</tbody>
-      </table>
     </div>
   </section>
 
@@ -569,8 +663,29 @@ pub fn write_comparison_html_report(
   setMode(activeMode);
 
   const tip = document.getElementById("sat-tip");
-  document.querySelectorAll(".sat-node").forEach(node => {{
+  const satNodes = document.querySelectorAll(".sat-node");
+  const satRays = document.querySelectorAll(".sat-ray");
+  const satRows = document.querySelectorAll(".sat-row");
+
+  function highlightPrn(prn) {{
+    satNodes.forEach(n => {{
+      const match = n.dataset.prn === prn;
+      n.classList.toggle("hl", match);
+      n.classList.toggle("dim", Boolean(prn) && !match);
+    }});
+    satRays.forEach(r => {{
+      const match = r.dataset.prn === prn;
+      r.classList.toggle("hl", match);
+      r.classList.toggle("dim", Boolean(prn) && !match);
+    }});
+    satRows.forEach(row => {{
+      row.classList.toggle("hl", row.dataset.prn === prn);
+    }});
+  }}
+
+  satNodes.forEach(node => {{
     node.addEventListener("mousemove", ev => {{
+      highlightPrn(node.dataset.prn);
       tip.style.display = "block";
       tip.style.left = (ev.clientX + 14) + "px";
       tip.style.top = (ev.clientY + 14) + "px";
@@ -581,7 +696,15 @@ pub fn write_comparison_html_report(
         "Alt: " + node.dataset.alt + " km<br>" +
         "Res: " + node.dataset.res;
     }});
-    node.addEventListener("mouseleave", () => {{ tip.style.display = "none"; }});
+    node.addEventListener("mouseleave", () => {{
+      highlightPrn(null);
+      tip.style.display = "none";
+    }});
+  }});
+
+  satRows.forEach(row => {{
+    row.addEventListener("mouseenter", () => highlightPrn(row.dataset.prn));
+    row.addEventListener("mouseleave", () => highlightPrn(null));
   }});
 
   function dayOfYear(y, m, d) {{
