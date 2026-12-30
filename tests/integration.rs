@@ -10,7 +10,7 @@ use nordic_gnss::doppler::{solve_epoch_velocity, DopplerConfig, DopplerError};
 use nordic_gnss::ekf::{Ekf, EkfConfig};
 use nordic_gnss::metrics::{compute_dop, compute_validation_report, rmse, EpochRecord};
 use nordic_gnss::orbit::GpsEphemeris;
-use nordic_gnss::rinex::{parse_navigation_file, parse_observation_file};
+use nordic_gnss::rinex::{parse_klobuchar_file, parse_navigation_file, parse_observation_file};
 use nordic_gnss::solver::{solve_epoch, SolverConfig};
 
 const BRDC_SAMPLE: &str = "data/samples/BRDC00IGS_2026350_04H_GN.rnx";
@@ -449,4 +449,63 @@ fn static_ekf_osls_24h() {
 #[ignore = "requires local 24h RINEX files in data/raw/"]
 fn static_ekf_alic_24h() {
     assert_static_ekf_station("ALIC", "24h", ALIC_24H, BRDC_24H);
+}
+
+#[test]
+#[ignore = "requires local 24h RINEX files in data/raw/"]
+fn static_spp_l1_klobuchar_comparison_24h() {
+    let nav = parse_navigation_file(Path::new(BRDC_24H)).expect("parse 24h BRDC");
+    let klobuchar = parse_klobuchar_file(Path::new(BRDC_24H))
+        .expect("parse Klobuchar header")
+        .expect("BRDC 24h must contain GPSA/GPSB");
+
+    let bare_cfg = SolverConfig {
+        use_sagnac: true,
+        use_relativity: true,
+        use_troposphere: true,
+        use_ionosphere_free: false,
+        klobuchar: None,
+        use_elevation_weights: true,
+        ..SolverConfig::phase1_bare()
+    };
+    let klob_cfg = SolverConfig {
+        klobuchar: Some(klobuchar),
+        ..bare_cfg
+    };
+
+    for (station, obs_path) in [
+        ("OSLS", OSLS_24H),
+        ("ALIC", ALIC_24H),
+        ("CAS1", "data/raw/CAS100ATA_R_20263500000_01D_30S_MO.rnx"),
+    ] {
+        let obs = parse_observation_file(Path::new(obs_path)).expect("parse 24h obs");
+        let marker_ecef = obs.approx_position_ecef.expect("approx pos");
+        let marker_ref = ReferencePoint::from_ecef(marker_ecef).expect("marker ref");
+        let arp_ecef = match obs.antenna_delta_enu {
+            Some(delta) => enu_to_ecef(delta, &marker_ref).expect("arp"),
+            None => marker_ecef,
+        };
+        let arp_ref = ReferencePoint::from_ecef(arp_ecef).expect("arp ref");
+
+        let mut errs_no_iono = Vec::new();
+        let mut errs_klob = Vec::new();
+        for epoch in &obs.epochs {
+            if let Ok(sol) = solve_epoch(epoch, &nav, &bare_cfg) {
+                errs_no_iono.push(ecef_to_enu(sol.pos_ecef, &arp_ref).expect("enu").norm_3d());
+            }
+            if let Ok(sol) = solve_epoch(epoch, &nav, &klob_cfg) {
+                errs_klob.push(ecef_to_enu(sol.pos_ecef, &arp_ref).expect("enu").norm_3d());
+            }
+        }
+        let rmse_no = rmse(&errs_no_iono).expect("no iono");
+        let rmse_klob = rmse(&errs_klob).expect("klob");
+        println!(
+            "[{station} L1 24h] no_iono RMSE_3D={rmse_no:.3} m ({}/{}), klobuchar RMSE_3D={rmse_klob:.3} m ({}/{}), delta={:+.3} m",
+            errs_no_iono.len(),
+            obs.epochs.len(),
+            errs_klob.len(),
+            obs.epochs.len(),
+            rmse_klob - rmse_no,
+        );
+    }
 }

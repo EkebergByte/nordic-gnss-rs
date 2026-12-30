@@ -9,6 +9,7 @@ use crate::constants::{
 };
 use crate::coords::{compute_az_el, ecef_to_geodetic};
 use crate::corrections::{apply_sagnac_rotation, ionosphere_free_pseudorange};
+use crate::ionosphere::{klobuchar_delay_l1_m, KlobucharParams};
 use crate::orbit::{compute_satellite_state, select_ephemeris, GpsEphemeris};
 use crate::rinex::ObservationEpoch;
 use crate::troposphere::{elevation_weight, saastamoinen_delay};
@@ -77,6 +78,8 @@ pub struct SolverConfig {
     pub use_troposphere: bool,
     /// Enable dual-frequency L1/L2 Ionosphere-Free pseudorange combination.
     pub use_ionosphere_free: bool,
+    /// Optional Klobuchar L1 ionospheric parameters used only when `use_ionosphere_free` is false.
+    pub klobuchar: Option<KlobucharParams>,
     /// Enable elevation-dependent WLS weights `w_i = sin^2(el_i)`.
     pub use_elevation_weights: bool,
 }
@@ -91,6 +94,7 @@ impl SolverConfig {
             use_relativity: false,
             use_troposphere: false,
             use_ionosphere_free: false,
+            klobuchar: None,
             use_elevation_weights: false,
         }
     }
@@ -104,6 +108,7 @@ impl SolverConfig {
             use_relativity: true,
             use_troposphere: true,
             use_ionosphere_free: true,
+            klobuchar: None,
             use_elevation_weights: true,
         }
     }
@@ -240,6 +245,15 @@ pub fn solve_single_point_positioning_with_config(
     pseudoranges_m: &[f64],
     config: &SolverConfig,
 ) -> Result<EpochSolution, SolverError> {
+    solve_spp_internal(satellites, pseudoranges_m, config, None)
+}
+
+fn solve_spp_internal(
+    satellites: &[SatelliteState],
+    pseudoranges_m: &[f64],
+    config: &SolverConfig,
+    gps_tow_s: Option<f64>,
+) -> Result<EpochSolution, SolverError> {
     if satellites.len() != pseudoranges_m.len() {
         return Err(SolverError::InvalidInput {
             reason: "satellites and pseudoranges_m slices must have equal length",
@@ -329,21 +343,36 @@ pub fn solve_single_point_positioning_with_config(
                 }
                 - tgd_term_s;
 
-            // Compute local elevation once near Earth's surface (for troposphere & WLS weights).
-            let elevation_rad = if receiver_geo.is_some()
-                && (config.use_troposphere || config.use_elevation_weights)
+            // Compute local look angles once near Earth's surface for troposphere, Klobuchar, and weights.
+            let look_opt = if receiver_geo.is_some()
+                && (config.use_troposphere
+                    || config.use_elevation_weights
+                    || (!config.use_ionosphere_free && config.klobuchar.is_some()))
             {
-                compute_az_el(receiver_pos, sat_pos)
-                    .ok()
-                    .map(|look| look.el_rad.max(0.0))
+                compute_az_el(receiver_pos, sat_pos).ok()
             } else {
                 None
             };
+            let elevation_rad = look_opt.map(|look| look.el_rad.max(0.0));
 
             // During intermediate cold-start iterations from (0,0,0), receiver_geo may
             // transiently dip below MIN_TROPO_HEIGHT_M before converging to the surface.
             let tropo_delay_m = match (config.use_troposphere, receiver_geo, elevation_rad) {
                 (true, Some(geo), Some(el)) => saastamoinen_delay(geo, el).unwrap_or(0.0),
+                _ => 0.0,
+            };
+
+            let iono_delay_m = match (
+                config.use_ionosphere_free,
+                config.klobuchar,
+                gps_tow_s,
+                receiver_geo,
+                look_opt,
+            ) {
+                (false, Some(params), Some(tow), Some(geo), Some(look)) => {
+                    let clamped = crate::types::AzEl::new(look.az_rad, look.el_rad.max(0.0));
+                    klobuchar_delay_l1_m(geo, clamped, tow, &params).unwrap_or(0.0)
+                }
                 _ => 0.0,
             };
 
@@ -354,7 +383,7 @@ pub fn solve_single_point_positioning_with_config(
                 _ => 1.0,
             };
 
-            let corrected_pr = pr + SPEED_OF_LIGHT * sat_clock_s - tropo_delay_m;
+            let corrected_pr = pr + SPEED_OF_LIGHT * sat_clock_s - tropo_delay_m - iono_delay_m;
             let residual = corrected_pr - (geometric_range + clock_bias_m);
 
             // Row of the Jacobian H: [-unit_vector_to_satellite, 1].
@@ -444,8 +473,15 @@ pub fn solve_single_point_positioning_with_config(
                         0.0
                     }
                     - tgd_term_s;
+                let final_look = if config.use_troposphere
+                    || (!config.use_ionosphere_free && config.klobuchar.is_some())
+                {
+                    compute_az_el(receiver_pos, sat_pos).ok()
+                } else {
+                    None
+                };
                 let tropo_delay_m = if config.use_troposphere {
-                    match (final_geo, compute_az_el(receiver_pos, sat_pos).ok()) {
+                    match (final_geo, final_look) {
                         (Some(geo), Some(look)) => saastamoinen_delay(geo, look.el_rad.max(0.0))
                             .map_err(|_| SolverError::InvalidInput {
                                 reason: "troposphere model failed on converged receiver position",
@@ -455,7 +491,25 @@ pub fn solve_single_point_positioning_with_config(
                 } else {
                     0.0
                 };
-                let corrected_pr = pr + SPEED_OF_LIGHT * sat_clock_s - tropo_delay_m;
+                let iono_delay_m = match (
+                    config.use_ionosphere_free,
+                    config.klobuchar,
+                    gps_tow_s,
+                    final_geo,
+                    final_look,
+                ) {
+                    (false, Some(params), Some(tow), Some(geo), Some(look)) => {
+                        let clamped = crate::types::AzEl::new(look.az_rad, look.el_rad.max(0.0));
+                        klobuchar_delay_l1_m(geo, clamped, tow, &params).map_err(|_| {
+                            SolverError::InvalidInput {
+                                reason: "Klobuchar model failed on converged receiver position",
+                            }
+                        })?
+                    }
+                    _ => 0.0,
+                };
+                let corrected_pr =
+                    pr + SPEED_OF_LIGHT * sat_clock_s - tropo_delay_m - iono_delay_m;
                 residuals_m.push(corrected_pr - (geometric_range + clock_bias_m));
             }
 
@@ -538,12 +592,9 @@ pub fn solve_epoch(
         });
     }
 
+    let tow_s = Some(epoch.time.tow());
     if config.elevation_mask_deg == 0.0 {
-        return solve_single_point_positioning_with_config(
-            &all_satellites,
-            &all_pseudoranges,
-            config,
-        );
+        return solve_spp_internal(&all_satellites, &all_pseudoranges, config, tow_s);
     }
 
     // If starting from Earth center (0, 0, 0), run an unmasked first pass so we have
@@ -551,8 +602,7 @@ pub fn solve_epoch(
     let approx_pos = if config.initial_position_ecef.norm() > SURFACE_RADIUS_THRESHOLD_M {
         config.initial_position_ecef
     } else {
-        solve_single_point_positioning_with_config(&all_satellites, &all_pseudoranges, config)?
-            .pos_ecef
+        solve_spp_internal(&all_satellites, &all_pseudoranges, config, tow_s)?.pos_ecef
     };
 
     let mut filtered_satellites = Vec::with_capacity(all_satellites.len());
@@ -578,9 +628,10 @@ pub fn solve_epoch(
         initial_position_ecef: approx_pos,
         ..*config
     };
-    solve_single_point_positioning_with_config(
+    solve_spp_internal(
         &filtered_satellites,
         &filtered_pseudoranges,
         &final_config,
+        tow_s,
     )
 }

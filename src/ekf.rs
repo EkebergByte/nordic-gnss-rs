@@ -20,11 +20,12 @@ use crate::constants::{
 use crate::coords::{compute_az_el, ecef_to_geodetic};
 use crate::corrections::{apply_sagnac_rotation, ionosphere_free_pseudorange};
 use crate::doppler::{doppler_to_range_rate_mps, VelocitySolution};
+use crate::ionosphere::{klobuchar_delay_l1_m, KlobucharParams};
 use crate::orbit::{compute_satellite_state, select_ephemeris, GpsEphemeris};
 use crate::rinex::ObservationEpoch;
 use crate::time::GpsTime;
 use crate::troposphere::{elevation_weight, saastamoinen_delay};
-use crate::types::{EpochSolution, Vec3};
+use crate::types::{AzEl, EpochSolution, Vec3};
 
 pub const EKF_STATE_DIM: usize = 8;
 
@@ -83,6 +84,8 @@ pub struct EkfConfig {
     pub use_troposphere: bool,
     /// Enable dual-frequency L1/L2 Ionosphere-Free pseudorange when L2 is present.
     pub use_ionosphere_free: bool,
+    /// Optional Klobuchar L1 ionospheric parameters applied when L1/L2 IF is not used.
+    pub klobuchar: Option<KlobucharParams>,
     /// Enable L1 Doppler range-rate updates when `D1C` is present.
     pub use_doppler: bool,
     /// Enable elevation-dependent measurement variance scaling `1 / sin^2(el)`.
@@ -116,6 +119,7 @@ impl EkfConfig {
             use_relativity: true,
             use_troposphere: true,
             use_ionosphere_free: true,
+            klobuchar: None,
             use_doppler: true,
             use_elevation_weights: true,
             accel_psd_m2_per_s3: 0.0,
@@ -138,6 +142,7 @@ impl EkfConfig {
             use_relativity: true,
             use_troposphere: true,
             use_ionosphere_free: true,
+            klobuchar: None,
             use_doppler: true,
             use_elevation_weights: true,
             accel_psd_m2_per_s3: 0.25,
@@ -158,6 +163,11 @@ impl EkfConfig {
             return Err(EkfError::InvalidConfig {
                 reason: "elevation_mask_deg must be finite and in [0, 90)",
             });
+        }
+        if let Some(params) = self.klobuchar {
+            params.validate().map_err(|_| EkfError::InvalidConfig {
+                reason: "klobuchar alpha/beta coefficients must be finite",
+            })?;
         }
         let non_negative = [
             (self.accel_psd_m2_per_s3, "accel_psd_m2_per_s3 must be finite and >= 0"),
@@ -619,8 +629,20 @@ impl Ekf {
             let uy = diff.y / rho;
             let uz = diff.z / rho;
 
+            let rx_geo_opt = if candidate.config.use_troposphere
+                || (!if_used && candidate.config.klobuchar.is_some())
+            {
+                let Ok(geo) = ecef_to_geodetic(rx_pos) else {
+                    rejected_observations += 1;
+                    continue;
+                };
+                Some(geo)
+            } else {
+                None
+            };
+
             let tropo_m = if candidate.config.use_troposphere {
-                let Ok(rx_geo) = ecef_to_geodetic(rx_pos) else {
+                let Some(rx_geo) = rx_geo_opt else {
                     rejected_observations += 1;
                     continue;
                 };
@@ -635,6 +657,20 @@ impl Ekf {
                 0.0
             };
 
+            let iono_m = match (if_used, candidate.config.klobuchar, rx_geo_opt) {
+                (false, Some(params), Some(rx_geo)) => {
+                    let clamped = AzEl::new(look.az_rad, look.el_rad.max(0.0));
+                    match klobuchar_delay_l1_m(rx_geo, clamped, epoch.time.tow(), &params) {
+                        Ok(delay) => delay,
+                        Err(_) => {
+                            rejected_observations += 1;
+                            continue;
+                        }
+                    }
+                }
+                _ => 0.0,
+            };
+
             let mut sat_clock_s = sat.clock_bias_s;
             if candidate.config.use_relativity {
                 sat_clock_s += sat.relativistic_clock_s;
@@ -643,7 +679,7 @@ impl Ekf {
                 sat_clock_s -= sat.tgd_s;
             }
 
-            let pred_pr = rho + candidate.state[6] - SPEED_OF_LIGHT * sat_clock_s + tropo_m;
+            let pred_pr = rho + candidate.state[6] - SPEED_OF_LIGHT * sat_clock_s + tropo_m + iono_m;
             let pr_innov = meas_pr_m - pred_pr;
             let h_pr = [-ux, -uy, -uz, 0.0, 0.0, 0.0, 1.0, 0.0];
             let r_pr = pr_var_base / weight;

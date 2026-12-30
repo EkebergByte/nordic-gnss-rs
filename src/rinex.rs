@@ -5,6 +5,7 @@ use std::fmt;
 use std::fs;
 use std::path::Path;
 
+use crate::ionosphere::KlobucharParams;
 use crate::orbit::GpsEphemeris;
 use crate::time::{GpsTime, TimeError};
 use crate::types::{Enu, Vec3};
@@ -610,4 +611,59 @@ fn parse_required_float(
         line_number,
         message: format!("missing or invalid {field_name}: '{}'", raw.trim()),
     })
+}
+
+/// Reads GPS Klobuchar `GPSA` and `GPSB` coefficients from a RINEX navigation file header.
+///
+/// Returns `Ok(None)` when either record is absent.
+pub fn parse_klobuchar_file(path: &Path) -> Result<Option<KlobucharParams>, RinexError> {
+    let content = fs::read_to_string(path)?;
+    parse_klobuchar_str(&content)
+}
+
+/// Parses GPS Klobuchar `GPSA` and `GPSB` coefficients from a RINEX navigation header string.
+///
+/// Returns `Ok(None)` when either record is absent.
+pub fn parse_klobuchar_str(content: &str) -> Result<Option<KlobucharParams>, RinexError> {
+    let mut alpha: Option<[f64; 4]> = None;
+    let mut beta: Option<[f64; 4]> = None;
+
+    for (idx, line) in content.lines().enumerate() {
+        let line_number = idx + 1;
+        let label = slice_columns(line, 60, 80).trim();
+        if label == "END OF HEADER" {
+            break;
+        }
+        if label != "IONOSPHERIC CORR" {
+            continue;
+        }
+
+        let corr_type = slice_columns(line, 0, 4).trim();
+        if corr_type != "GPSA" && corr_type != "GPSB" {
+            continue;
+        }
+
+        let coeffs = [
+            parse_required_float(line, 5, 17, line_number, "ionospheric coeff 0")?,
+            parse_required_float(line, 17, 29, line_number, "ionospheric coeff 1")?,
+            parse_required_float(line, 29, 41, line_number, "ionospheric coeff 2")?,
+            parse_required_float(line, 41, 53, line_number, "ionospheric coeff 3")?,
+        ];
+        if corr_type == "GPSA" {
+            alpha = Some(coeffs);
+        } else {
+            beta = Some(coeffs);
+        }
+    }
+
+    match (alpha, beta) {
+        (Some(a), Some(b)) => {
+            let params = KlobucharParams::new(a, b).map_err(|_| RinexError::ParseError {
+                line_number: 1,
+                message: "invalid Klobuchar alpha/beta coefficients".to_string(),
+            })?;
+            Ok(Some(params))
+        }
+        _ => Ok(None),
+    }
 }
