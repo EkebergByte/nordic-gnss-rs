@@ -25,11 +25,7 @@ Early version of the HTML dashboard:
 
 Static 24-hour validation on `OSLS` in Oslo, 2880/2880 epochs, 10° elevation mask, broadcast GPS ephemerides:
 
-| Mode | Horizontal RMSE | 3D RMSE | P95 3D | Max 3D | Velocity 3D RMSE |
-| :--- | ---: | ---: | ---: | ---: | ---: |
-| `--v1` bare L1 SPP | 19.115 m | 22.757 m | 28.006 m | 37.143 m | — |
-| `--v2` physics WLS `L1/L2` | 1.420 m | 2.625 m | 4.598 m | 7.022 m | — |
-| `--v3` EKF + Doppler + Klobuchar | 0.977 m | 1.816 m | 3.720 m | 6.173 m | 0.00082 m/s |
+![OSLS 24h validation results](assets/results_osls.svg)
 
 ## Quick start
 

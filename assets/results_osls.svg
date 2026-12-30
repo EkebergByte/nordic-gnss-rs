@@ -1,0 +1,65 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="840" height="196" viewBox="0 0 840 196" role="img" aria-label="OSLS 24h validation results">
+  <rect x="0.5" y="0.5" width="839" height="195" rx="8" fill="#0d1117" stroke="#30363d"/>
+  <rect x="1" y="1" width="838" height="40" rx="7" fill="#161b22"/>
+  <line x1="1" y1="41" x2="839" y2="41" stroke="#30363d"/>
+  <g font-family="ui-monospace,SFMono-Regular,Menlo,Consolas,monospace" font-size="11.5" fill="#8b949e" font-weight="600">
+    <text x="20" y="25">MODE</text>
+    <text x="255" y="25" text-anchor="end">EAST</text>
+    <text x="330" y="25" text-anchor="end">NORTH</text>
+    <text x="405" y="25" text-anchor="end">UP</text>
+    <text x="485" y="25" text-anchor="end">HORIZ</text>
+    <text x="565" y="25" text-anchor="end">3D RMSE</text>
+    <text x="645" y="25" text-anchor="end">P95 3D</text>
+    <text x="720" y="25" text-anchor="end">MAX 3D</text>
+    <text x="820" y="25" text-anchor="end">VEL 3D</text>
+  </g>
+
+  <g font-family="ui-monospace,SFMono-Regular,Menlo,Consolas,monospace" font-size="12.5">
+    <rect x="1" y="42" width="4" height="48" fill="#f97316"/>
+    <circle cx="24" cy="66" r="4" fill="#f97316"/>
+    <text x="38" y="62" fill="#e6edf3" font-weight="600">--v1</text>
+    <text x="38" y="79" fill="#8b949e" font-size="11">bare L1 SPP</text>
+    <text x="255" y="70" text-anchor="end" fill="#c9d1d9">18.355 m</text>
+    <text x="330" y="70" text-anchor="end" fill="#c9d1d9">5.336 m</text>
+    <text x="405" y="70" text-anchor="end" fill="#c9d1d9">12.349 m</text>
+    <text x="485" y="70" text-anchor="end" fill="#c9d1d9">19.115 m</text>
+    <text x="565" y="70" text-anchor="end" fill="#fb923c" font-weight="700">22.757 m</text>
+    <text x="645" y="70" text-anchor="end" fill="#c9d1d9">28.006 m</text>
+    <text x="720" y="70" text-anchor="end" fill="#c9d1d9">37.143 m</text>
+    <text x="820" y="70" text-anchor="end" fill="#6e7681">—</text>
+  </g>
+
+  <line x1="16" y1="90" x2="824" y2="90" stroke="#21262d"/>
+
+  <g font-family="ui-monospace,SFMono-Regular,Menlo,Consolas,monospace" font-size="12.5">
+    <rect x="1" y="91" width="4" height="48" fill="#38bdf8"/>
+    <circle cx="24" cy="115" r="4" fill="#38bdf8"/>
+    <text x="38" y="111" fill="#e6edf3" font-weight="600">--v2</text>
+    <text x="38" y="128" fill="#8b949e" font-size="11">physics WLS L1/L2</text>
+    <text x="255" y="119" text-anchor="end" fill="#c9d1d9">1.034 m</text>
+    <text x="330" y="119" text-anchor="end" fill="#c9d1d9">0.973 m</text>
+    <text x="405" y="119" text-anchor="end" fill="#c9d1d9">2.207 m</text>
+    <text x="485" y="119" text-anchor="end" fill="#c9d1d9">1.420 m</text>
+    <text x="565" y="119" text-anchor="end" fill="#38bdf8" font-weight="700">2.625 m</text>
+    <text x="645" y="119" text-anchor="end" fill="#c9d1d9">4.598 m</text>
+    <text x="720" y="119" text-anchor="end" fill="#c9d1d9">7.022 m</text>
+    <text x="820" y="119" text-anchor="end" fill="#6e7681">—</text>
+  </g>
+
+  <line x1="16" y1="139" x2="824" y2="139" stroke="#21262d"/>
+
+  <g font-family="ui-monospace,SFMono-Regular,Menlo,Consolas,monospace" font-size="12.5">
+    <rect x="1" y="140" width="4" height="55" fill="#10b981"/>
+    <circle cx="24" cy="166" r="4" fill="#10b981"/>
+    <text x="38" y="162" fill="#e6edf3" font-weight="600">--v3</text>
+    <text x="38" y="179" fill="#8b949e" font-size="11">EKF + Doppler + Klobuchar</text>
+    <text x="255" y="170" text-anchor="end" fill="#c9d1d9">0.795 m</text>
+    <text x="330" y="170" text-anchor="end" fill="#c9d1d9">0.568 m</text>
+    <text x="405" y="170" text-anchor="end" fill="#c9d1d9">1.531 m</text>
+    <text x="485" y="170" text-anchor="end" fill="#c9d1d9">0.977 m</text>
+    <text x="565" y="170" text-anchor="end" fill="#34d399" font-weight="700">1.816 m</text>
+    <text x="645" y="170" text-anchor="end" fill="#c9d1d9">3.720 m</text>
+    <text x="720" y="170" text-anchor="end" fill="#c9d1d9">6.173 m</text>
+    <text x="820" y="170" text-anchor="end" fill="#34d399" font-weight="600">0.00082 m/s</text>
+  </g>
+</svg>
