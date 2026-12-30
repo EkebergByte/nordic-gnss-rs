@@ -79,7 +79,7 @@ pub fn write_html_report(
              <path d=\"M-3,4.5 Q0,8.5 3,4.5\" fill=\"none\" stroke=\"#1b2a36\" stroke-width=\"1.1\"/>\
              <circle cx=\"0\" cy=\"0\" r=\"1.6\" fill=\"#b45309\"/>\
              </g>\
-             <text x=\"0\" y=\"-11\" text-anchor=\"middle\" class=\"sat-lbl\">G{prn:02}</text>\
+             <text x=\"0\" y=\"-17\" text-anchor=\"middle\" class=\"sat-lbl\">G{prn:02}</text>\
              </g>",
             prn = sat.prn
         );
@@ -94,7 +94,6 @@ pub fn write_html_report(
     let enu_svg = build_enu_svg(records);
     let epochs_total = report.map(|r| r.epochs_total).unwrap_or(records.len());
     let escaped_label = html_escape(station_label);
-    let escaped_phase = html_escape(phase_label);
 
     let kpi_html = if let Some(rep) = report {
         format!(
@@ -131,7 +130,7 @@ pub fn write_html_report(
 <head>
 <meta charset="utf-8" />
 <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-<title>Nordic GNSS Survey Sheet — {escaped_label}</title>
+<title>{escaped_label}</title>
 <style>
   :root {{
     --paper: #f4f0e6;
@@ -291,6 +290,10 @@ pub fn write_html_report(
     font-size: 9.5px;
     font-weight: 700;
     fill: var(--ink);
+    paint-order: stroke;
+    stroke: #f7f4ed;
+    stroke-width: 3px;
+    stroke-linejoin: round;
   }}
   #sat-tip {{
     position: fixed;
@@ -436,8 +439,8 @@ pub fn write_html_report(
 <div class="wrap">
   <header>
     <div>
-      <h1>Survey Sheet &mdash; {escaped_label}</h1>
-      <div class="sub">{escaped_phase} &middot; {:.5}&deg;N, {:.5}&deg;E &middot; {:.1} m &middot; {epochs_total} epochs</div>
+      <h1>{escaped_label}</h1>
+      <div class="sub">{:.5}&deg;N, {:.5}&deg;E &middot; {:.1} m &middot; {epochs_total} epochs</div>
     </div>
     <div class="mode-bar" role="tablist" aria-label="Positioning mode">
       <button class="mode-btn" data-mode="v1" type="button">V1</button>
@@ -451,7 +454,6 @@ pub fn write_html_report(
 
   <section class="grid">
     <div class="card">
-      <h2>Skyplot &amp; satellites</h2>
       <div class="sky-wrap">
         <svg viewBox="0 0 380 380" width="350" height="350" xmlns="http://www.w3.org/2000/svg">
           <circle cx="190" cy="190" r="142" fill="#f7f4ed" stroke="#1b2a36" stroke-width="1.3"/>
@@ -471,7 +473,6 @@ pub fn write_html_report(
     </div>
 
     <div class="card">
-      <h2>ENU error over time</h2>
       {enu_svg}
       <div class="legend">
         <span><i class="sw" style="background:#b45309"></i>East</span>
@@ -483,7 +484,6 @@ pub fn write_html_report(
 
   <section class="grid" style="grid-template-columns: 1fr;">
     <div class="card">
-      <h2>Visible satellites at first epoch</h2>
       <table>
         <thead><tr><th>PRN</th><th>Elevation</th><th>Azimuth</th><th>Residual</th><th>Clock</th></tr></thead>
         <tbody>{sat_table_rows}</tbody>
@@ -492,7 +492,6 @@ pub fn write_html_report(
   </section>
 
   <section class="card">
-    <h2>Load local RINEX files</h2>
     <div class="loader-grid">
       <div>
         <label for="obs-file">Observation file</label>
@@ -686,46 +685,77 @@ fn detect_active_mode(phase_label: &str) -> &'static str {
     }
 }
 
+fn smooth_series(vals: &[f64], max_points: usize) -> Vec<f64> {
+    if vals.len() <= max_points || max_points == 0 {
+        return vals.to_vec();
+    }
+    let bin = vals.len() as f64 / max_points as f64;
+    let mut out = Vec::with_capacity(max_points);
+    for i in 0..max_points {
+        let start = (i as f64 * bin).floor() as usize;
+        let end = (((i + 1) as f64 * bin).ceil() as usize).min(vals.len()).max(start + 1);
+        let slice = &vals[start..end];
+        let avg = slice.iter().sum::<f64>() / (slice.len() as f64);
+        out.push(avg);
+    }
+    out
+}
+
+fn format_utc_hhmm(tow_s: f64) -> String {
+    let day_s = tow_s.rem_euclid(86_400.0);
+    let h = (day_s / 3600.0).floor() as u32;
+    let m = ((day_s % 3600.0) / 60.0).floor() as u32;
+    format!("{h:02}:{m:02}")
+}
+
 fn build_enu_svg(records: &[EpochRecord]) -> String {
+    let mut times = Vec::new();
     let mut east = Vec::new();
     let mut north = Vec::new();
     let mut up = Vec::new();
     for rec in records {
         if let Some(enu) = rec.enu_error {
+            times.push(rec.time.tow());
             east.push(enu.east_m);
             north.push(enu.north_m);
             up.push(enu.up_m);
         }
     }
     if east.is_empty() {
-        return "<p style=\"color:#52616e;font-size:13px;\">No reference coordinates available for ENU error plot.</p>".to_string();
+        return "<p style=\"color:#52616e;font-size:13px;\">No reference coordinates available.</p>".to_string();
     }
 
-    let max_abs = east
+    let east_s = smooth_series(&east, 120);
+    let north_s = smooth_series(&north, 120);
+    let up_s = smooth_series(&up, 120);
+
+    let max_abs = east_s
         .iter()
-        .chain(north.iter())
-        .chain(up.iter())
+        .chain(north_s.iter())
+        .chain(up_s.iter())
         .copied()
         .map(f64::abs)
         .fold(0.0_f64, f64::max)
         .max(1.0);
+    let scale_max = (max_abs * 1.15).ceil();
 
-    let width = 640.0_f64;
-    let height = 260.0_f64;
-    let pad_l = 44.0_f64;
-    let pad_r = 14.0_f64;
+    let width = 660.0_f64;
+    let height = 300.0_f64;
+    let pad_l = 52.0_f64;
+    let pad_r = 18.0_f64;
     let pad_t = 18.0_f64;
-    let pad_b = 26.0_f64;
-    let mid_y = pad_t + (height - pad_t - pad_b) * 0.5;
-    let half_h = (height - pad_t - pad_b) * 0.5;
+    let pad_b = 34.0_f64;
+    let plot_h = height - pad_t - pad_b;
+    let mid_y = pad_t + plot_h * 0.5;
+    let half_h = plot_h * 0.5;
     let inner_w = width - pad_l - pad_r;
-    let denom = (east.len().saturating_sub(1)).max(1) as f64;
 
     let make_line = |vals: &[f64]| -> String {
+        let denom = (vals.len().saturating_sub(1)).max(1) as f64;
         let mut pts = String::with_capacity(vals.len() * 12);
         for (i, &v) in vals.iter().enumerate() {
             let x = pad_l + (i as f64 / denom) * inner_w;
-            let y = mid_y - (v / max_abs).clamp(-1.0, 1.0) * half_h;
+            let y = mid_y - (v / scale_max).clamp(-1.0, 1.0) * half_h;
             if i > 0 {
                 pts.push(' ');
             }
@@ -734,25 +764,56 @@ fn build_enu_svg(records: &[EpochRecord]) -> String {
         pts
     };
 
+    let mut x_ticks = String::new();
+    let tick_count = 6usize;
+    for t in 0..=tick_count {
+        let frac = t as f64 / tick_count as f64;
+        let x = pad_l + frac * inner_w;
+        let idx = ((frac * (times.len().saturating_sub(1)) as f64).round() as usize).min(times.len() - 1);
+        let lbl = format_utc_hhmm(times[idx]);
+        let _ = write!(
+            x_ticks,
+            "<line x1=\"{x:.1}\" y1=\"{pad_t}\" x2=\"{x:.1}\" y2=\"{}\" stroke=\"#e5dfd0\" stroke-width=\"1\"/>\
+             <line x1=\"{x:.1}\" y1=\"{}\" x2=\"{x:.1}\" y2=\"{}\" stroke=\"#1b2a36\" stroke-width=\"1\"/>\
+             <text x=\"{x:.1}\" y=\"{}\" text-anchor=\"middle\" font-family=\"Consolas,monospace\" font-size=\"10.5\" fill=\"#52616e\">{lbl}</text>",
+            pad_t + plot_h,
+            pad_t + plot_h,
+            pad_t + plot_h + 5.0,
+            pad_t + plot_h + 18.0,
+        );
+    }
+
+    let q_y_top = mid_y - half_h * 0.5;
+    let q_y_bot = mid_y + half_h * 0.5;
+    let half_val = scale_max * 0.5;
+
     format!(
         "<svg class=\"enu-svg\" viewBox=\"0 0 {width} {height}\" xmlns=\"http://www.w3.org/2000/svg\">\
-         <rect x=\"{pad_l}\" y=\"{pad_t}\" width=\"{inner_w}\" height=\"{}\" fill=\"#f7f4ed\" stroke=\"#cfc7b4\" stroke-width=\"1\"/>\
-         <line x1=\"{pad_l}\" y1=\"{mid_y:.1}\" x2=\"{}\" y2=\"{mid_y:.1}\" stroke=\"#8c959f\" stroke-width=\"1\" stroke-dasharray=\"4 4\"/>\
-         <text x=\"38\" y=\"{}\" text-anchor=\"end\" font-family=\"Consolas,monospace\" font-size=\"10\" fill=\"#52616e\">+{max_abs:.1}</text>\
-         <text x=\"38\" y=\"{}\" text-anchor=\"end\" font-family=\"Consolas,monospace\" font-size=\"10\" fill=\"#52616e\">0</text>\
-         <text x=\"38\" y=\"{}\" text-anchor=\"end\" font-family=\"Consolas,monospace\" font-size=\"10\" fill=\"#52616e\">-{max_abs:.1}</text>\
-         <polyline fill=\"none\" stroke=\"#15803d\" stroke-width=\"1.4\" opacity=\"0.85\" points=\"{}\"/>\
-         <polyline fill=\"none\" stroke=\"#1d4ed8\" stroke-width=\"1.4\" opacity=\"0.9\" points=\"{}\"/>\
-         <polyline fill=\"none\" stroke=\"#b45309\" stroke-width=\"1.4\" opacity=\"0.9\" points=\"{}\"/>\
+         <rect x=\"{pad_l}\" y=\"{pad_t}\" width=\"{inner_w}\" height=\"{plot_h}\" fill=\"#f7f4ed\" stroke=\"#b9b09c\" stroke-width=\"1\"/>\
+         {x_ticks}\
+         <line x1=\"{pad_l}\" y1=\"{q_y_top:.1}\" x2=\"{}\" y2=\"{q_y_top:.1}\" stroke=\"#e5dfd0\" stroke-width=\"1\"/>\
+         <line x1=\"{pad_l}\" y1=\"{q_y_bot:.1}\" x2=\"{}\" y2=\"{q_y_bot:.1}\" stroke=\"#e5dfd0\" stroke-width=\"1\"/>\
+         <line x1=\"{pad_l}\" y1=\"{mid_y:.1}\" x2=\"{}\" y2=\"{mid_y:.1}\" stroke=\"#64748b\" stroke-width=\"1\" stroke-dasharray=\"4 4\"/>\
+         <text x=\"46\" y=\"{}\" text-anchor=\"end\" font-family=\"Consolas,monospace\" font-size=\"10.5\" fill=\"#52616e\">+{scale_max:.0} m</text>\
+         <text x=\"46\" y=\"{}\" text-anchor=\"end\" font-family=\"Consolas,monospace\" font-size=\"10.5\" fill=\"#52616e\">+{half_val:.1} m</text>\
+         <text x=\"46\" y=\"{}\" text-anchor=\"end\" font-family=\"Consolas,monospace\" font-size=\"10.5\" fill=\"#1b2a36\" font-weight=\"700\">0 m</text>\
+         <text x=\"46\" y=\"{}\" text-anchor=\"end\" font-family=\"Consolas,monospace\" font-size=\"10.5\" fill=\"#52616e\">-{half_val:.1} m</text>\
+         <text x=\"46\" y=\"{}\" text-anchor=\"end\" font-family=\"Consolas,monospace\" font-size=\"10.5\" fill=\"#52616e\">-{scale_max:.0} m</text>\
+         <polyline fill=\"none\" stroke=\"#15803d\" stroke-width=\"2\" stroke-linejoin=\"round\" stroke-linecap=\"round\" points=\"{}\"/>\
+         <polyline fill=\"none\" stroke=\"#1d4ed8\" stroke-width=\"2\" stroke-linejoin=\"round\" stroke-linecap=\"round\" points=\"{}\"/>\
+         <polyline fill=\"none\" stroke=\"#b45309\" stroke-width=\"2\" stroke-linejoin=\"round\" stroke-linecap=\"round\" points=\"{}\"/>\
          </svg>",
-        height - pad_t - pad_b,
         width - pad_r,
-        pad_t + 8.0,
-        mid_y + 3.0,
-        height - pad_b,
-        make_line(&up),
-        make_line(&north),
-        make_line(&east),
+        width - pad_r,
+        width - pad_r,
+        pad_t + 9.0,
+        q_y_top + 4.0,
+        mid_y + 4.0,
+        q_y_bot + 4.0,
+        pad_t + plot_h,
+        make_line(&up_s),
+        make_line(&north_s),
+        make_line(&east_s),
     )
 }
 
