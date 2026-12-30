@@ -25,7 +25,7 @@ Early version of the HTML dashboard:
 
 Static 24-hour validation on `OSLS` in Oslo, 2880/2880 epochs, 10° elevation mask, broadcast GPS ephemerides:
 
-![OSLS 24h validation results](assets/results_osls.svg)
+![OSLS 24h validation results](assets/results_osls.svg?v=2)
 
 ## Quick start
 
