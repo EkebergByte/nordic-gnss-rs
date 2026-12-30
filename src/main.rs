@@ -1,18 +1,24 @@
 //! CLI entry point for `nordic-gnss`.
 
 use std::env;
-use std::fs;
+use std::fs::{self, File};
+use std::io::{BufWriter, Write};
 use std::path::{Path, PathBuf};
 use std::process::{self, Command};
 
 use nordic_gnss::constants::DEFAULT_ELEVATION_MASK_DEG;
 use nordic_gnss::coords::{ecef_to_enu, ecef_to_geodetic, enu_to_ecef, ReferencePoint};
+use nordic_gnss::doppler::{solve_epoch_velocity, DopplerConfig};
+use nordic_gnss::ekf::{Ekf, EkfConfig, EkfEpochOutput};
 use nordic_gnss::metrics::{
-    compute_dop, compute_validation_report, write_epochs_csv, EpochRecord, ValidationReport,
+    compute_dop, compute_validation_report, percentile, rmse, write_epochs_csv, EpochRecord,
+    ValidationReport,
 };
 use nordic_gnss::orbit::GpsEphemeris;
 use nordic_gnss::report::write_html_report;
-use nordic_gnss::rinex::{parse_navigation_file, parse_observation_file, ObservationFile};
+use nordic_gnss::rinex::{
+    parse_klobuchar_file, parse_navigation_file, parse_observation_file, ObservationFile,
+};
 use nordic_gnss::solver::{solve_epoch, SolverConfig};
 use nordic_gnss::types::Vec3;
 
@@ -23,6 +29,7 @@ const SAMPLE_DATA_DIR: &str = "data/samples";
 enum RunMode {
     Phase1,
     Phase2,
+    Phase3,
     Ablation,
 }
 
@@ -44,15 +51,17 @@ fn print_usage() {
          cargo run --release                    # Oslo (OSLS), Phase 2 full physics WLS\n  \
          cargo run --release -- OSLS --v1       # Phase 1: bare GPS L1 SPP\n  \
          cargo run --release -- OSLS --v2       # Phase 2: Sagnac + Einstein + Tropo + Iono-Free L1/L2 + WLS\n  \
+         cargo run --release -- OSLS --v3       # Phase 3: 8-state EKF + Doppler + Klobuchar L1\n  \
          cargo run --release -- OSLS --ablation # Run all 6 Phase 1 -> Phase 2 steps and print ablation table\n  \
          cargo run --release -- ALIC --v2       # Alice Springs, Australia\n  \
          cargo run --release -- CAS1 --ablation # Casey Station, Antarctica\n\n\
          Usage:\n  \
-         nordic-gnss [CODE] [--v1 | --v2 | --ablation] [--dir <path>] [--out <csv>] [--mask <deg>] [--ref-xyz <X,Y,Z>] [--no-open]\n  \
-         nordic-gnss <obs.rnx> <nav.rnx> [--v1 | --v2 | --ablation] [--out <csv>] [--mask <deg>] [--ref-xyz <X,Y,Z>] [--no-open]\n\n\
+         nordic-gnss [CODE] [--v1 | --v2 | --v3 | --ablation] [--dir <path>] [--out <csv>] [--mask <deg>] [--ref-xyz <X,Y,Z>] [--no-open]\n  \
+         nordic-gnss <obs.rnx> <nav.rnx> [--v1 | --v2 | --v3 | --ablation] [--out <csv>] [--mask <deg>] [--ref-xyz <X,Y,Z>] [--no-open]\n\n\
          Options:\n  \
          --v1               Run Phase 1 (bare GPS L1 SPP baseline)\n  \
          --v2               Run Phase 2 (full physics WLS, default)\n  \
+         --v3               Run Phase 3 (8-state EKF with Doppler and Klobuchar L1)\n  \
          --ablation         Run 6-step ablation study (Phase 1 -> Phase 2) and print comparison table\n  \
          --station <CODE>   Explicit station code (same as passing CODE directly)\n  \
          --dir <path>       Custom directory to search for station files\n  \
@@ -151,6 +160,7 @@ fn parse_args() -> Result<CliArgs, String> {
         match args[i].as_str() {
             "-v1" | "--v1" => mode = RunMode::Phase1,
             "-v2" | "--v2" => mode = RunMode::Phase2,
+            "-v3" | "--v3" => mode = RunMode::Phase3,
             "--ablation" => mode = RunMode::Ablation,
             "--no-open" => open_report = false,
             "--station" => {
@@ -442,6 +452,10 @@ fn run(cli: CliArgs) -> Result<(), Box<dyn std::error::Error>> {
             format!("nordic-gnss v{ver} — Phase 2: Full Physics WLS (Sagnac + Einstein + Tropo + L1/L2)"),
             "PHASE 02 · FULL PHYSICS WLS (L1/L2)",
         ),
+        RunMode::Phase3 => (
+            format!("nordic-gnss v{ver} — Phase 3: 8-State EKF + Doppler + Klobuchar L1"),
+            "PHASE 03 · 8-STATE EKF",
+        ),
         RunMode::Ablation => (
             format!("nordic-gnss v{ver} — Phase 2 Ablation Study (Phase 1 -> Phase 2)"),
             "PHASE 02 · ABLATION STUDY",
@@ -523,6 +537,10 @@ fn run(cli: CliArgs) -> Result<(), Box<dyn std::error::Error>> {
         },
     };
 
+    if cli.mode == RunMode::Phase3 {
+        return run_phase3(&cli, &obs_file, &ephemerides, reference.as_ref());
+    }
+
     if cli.mode == RunMode::Ablation {
         let Some(rp) = reference.as_ref() else {
             return Err("ablation study requires a reference position (--ref-xyz or APPROX POSITION XYZ)".into());
@@ -541,7 +559,7 @@ fn run(cli: CliArgs) -> Result<(), Box<dyn std::error::Error>> {
             elevation_mask_deg: cli.elevation_mask_deg,
             ..SolverConfig::phase1_bare()
         },
-        RunMode::Phase2 | RunMode::Ablation => SolverConfig {
+        RunMode::Phase2 | RunMode::Phase3 | RunMode::Ablation => SolverConfig {
             elevation_mask_deg: cli.elevation_mask_deg,
             ..SolverConfig::phase2_full()
         },
@@ -631,6 +649,191 @@ fn run(cli: CliArgs) -> Result<(), Box<dyn std::error::Error>> {
         if cli.open_report {
             open_in_browser(&html_path);
         }
+    }
+
+    println!("==========================================================================");
+    Ok(())
+}
+
+fn write_phase3_csv(path: &Path, outputs: &[EkfEpochOutput]) -> Result<(), Box<dyn std::error::Error>> {
+    let file = File::create(path)?;
+    let mut w = BufWriter::new(file);
+    writeln!(
+        w,
+        "week,tow_s,lat_deg,lon_deg,height_m,vel_x_mps,vel_y_mps,vel_z_mps,clock_bias_m,clock_drift_mps,prs_used,dopplers_used,rejected"
+    )?;
+    for out in outputs {
+        let geo = ecef_to_geodetic(out.pos_ecef_m)?;
+        writeln!(
+            w,
+            "{},{:.6},{:.9},{:.9},{:.4},{:.6},{:.6},{:.6},{:.4},{:.6},{},{},{}",
+            out.time.week,
+            out.time.tow(),
+            geo.lat_deg(),
+            geo.lon_deg(),
+            geo.height_m,
+            out.vel_ecef_mps.x,
+            out.vel_ecef_mps.y,
+            out.vel_ecef_mps.z,
+            out.clock_bias_m,
+            out.clock_drift_mps,
+            out.pseudoranges_used,
+            out.dopplers_used,
+            out.rejected_observations,
+        )?;
+    }
+    w.flush()?;
+    Ok(())
+}
+
+fn run_phase3(
+    cli: &CliArgs,
+    obs_file: &ObservationFile,
+    ephemerides: &[GpsEphemeris],
+    reference: Option<&ReferencePoint>,
+) -> Result<(), Box<dyn std::error::Error>> {
+    let klobuchar = parse_klobuchar_file(&cli.nav_path)?;
+    let (preset_name, base_cfg) = if reference.is_some() {
+        ("static_receiver", EkfConfig::static_receiver())
+    } else {
+        ("dynamic", EkfConfig::dynamic())
+    };
+    let ekf_cfg = EkfConfig {
+        elevation_mask_deg: cli.elevation_mask_deg,
+        klobuchar,
+        ..base_cfg
+    };
+    let init_spp_cfg = SolverConfig {
+        elevation_mask_deg: cli.elevation_mask_deg,
+        use_sagnac: true,
+        use_relativity: true,
+        use_troposphere: true,
+        use_ionosphere_free: false,
+        klobuchar,
+        use_elevation_weights: true,
+        ..SolverConfig::phase1_bare()
+    };
+    let dop_cfg = DopplerConfig {
+        elevation_mask_deg: cli.elevation_mask_deg,
+        ..DopplerConfig::full()
+    };
+
+    let mut ekf: Option<Ekf> = None;
+    let mut outputs: Vec<EkfEpochOutput> = Vec::with_capacity(obs_file.epochs.len());
+    let mut skipped_epochs = 0usize;
+
+    for epoch in &obs_file.epochs {
+        if ekf.is_none() {
+            let spp = match solve_epoch(epoch, ephemerides, &init_spp_cfg) {
+                Ok(sol) => sol,
+                Err(_) => {
+                    skipped_epochs += 1;
+                    continue;
+                }
+            };
+            let dop = solve_epoch_velocity(epoch, ephemerides, spp.pos_ecef, &dop_cfg);
+            let filter = match dop {
+                Ok(ref vel) => Ekf::from_spp_and_doppler(&spp, vel, epoch.time, ekf_cfg)?,
+                Err(_) => Ekf::from_spp(&spp, epoch.time, ekf_cfg)?,
+            };
+            let (vel_ecef_mps, clock_drift_mps, dopplers_used) = match dop {
+                Ok(vel) => (vel.velocity_ecef_mps, vel.clock_drift_mps, vel.satellites_used),
+                Err(_) => (Vec3::zero(), 0.0, 0),
+            };
+            outputs.push(EkfEpochOutput {
+                time: epoch.time,
+                pos_ecef_m: spp.pos_ecef,
+                vel_ecef_mps,
+                clock_bias_m: spp.clock_bias_m,
+                clock_drift_mps,
+                covariance: *filter.covariance(),
+                pseudoranges_used: spp.satellites_used,
+                dopplers_used,
+                rejected_observations: 0,
+                pr_residuals_m: spp.residuals_m,
+                doppler_residuals_mps: Vec::new(),
+            });
+            ekf = Some(filter);
+            continue;
+        }
+
+        if let Some(filter) = ekf.as_mut() {
+            match filter.step(epoch, ephemerides) {
+                Ok(out) => outputs.push(out),
+                Err(_) => skipped_epochs += 1,
+            }
+        }
+    }
+
+    println!("\n[EKF Summary]");
+    println!("  Preset                    : {preset_name}");
+    println!(
+        "  Klobuchar L1              : {}",
+        if klobuchar.is_some() { "enabled" } else { "absent in BRDC header" }
+    );
+    println!(
+        "  Epochs Solved             : {}/{} (skipped: {}, elevation mask: {:.1}°)",
+        outputs.len(),
+        obs_file.epochs.len(),
+        skipped_epochs,
+        cli.elevation_mask_deg
+    );
+
+    if let Some(first) = outputs.first() {
+        let g = ecef_to_geodetic(first.pos_ecef_m)?;
+        println!(
+            "  First Epoch Estimate      : {:.6}°, {:.6}°, {:.2} m",
+            g.lat_deg(),
+            g.lon_deg(),
+            g.height_m
+        );
+    }
+    if let Some(last) = outputs.last() {
+        let g = ecef_to_geodetic(last.pos_ecef_m)?;
+        println!(
+            "  Last Epoch Estimate       : {:.6}°, {:.6}°, {:.2} m",
+            g.lat_deg(),
+            g.lon_deg(),
+            g.height_m
+        );
+    }
+
+    if let Some(rp) = reference {
+        if !outputs.is_empty() {
+            let mut err_e = Vec::with_capacity(outputs.len());
+            let mut err_n = Vec::with_capacity(outputs.len());
+            let mut err_u = Vec::with_capacity(outputs.len());
+            let mut err_3d = Vec::with_capacity(outputs.len());
+            let mut vel_3d = Vec::with_capacity(outputs.len());
+            for out in &outputs {
+                let enu = ecef_to_enu(out.pos_ecef_m, rp)?;
+                err_e.push(enu.east_m);
+                err_n.push(enu.north_m);
+                err_u.push(enu.up_m);
+                err_3d.push(enu.norm_3d());
+                vel_3d.push(out.vel_ecef_mps.norm());
+            }
+            println!("\n[Accuracy Report — Local ENU vs Reference]");
+            println!("  RMSE East                 : {:>7.3} m", rmse(&err_e)?);
+            println!("  RMSE North                : {:>7.3} m", rmse(&err_n)?);
+            println!("  RMSE Up                   : {:>7.3} m", rmse(&err_u)?);
+            println!("  RMSE 3D                   : {:>7.3} m", rmse(&err_3d)?);
+            println!("  P95 3D                    : {:>7.3} m", percentile(&err_3d, 95.0)?);
+            println!(
+                "  Max 3D                    : {:>7.3} m",
+                err_3d.iter().copied().fold(0.0_f64, f64::max)
+            );
+            println!("  Velocity RMSE 3D          : {:>7.5} m/s", rmse(&vel_3d)?);
+        }
+    }
+
+    if let Some(out_path) = cli.out_csv.as_ref() {
+        write_phase3_csv(out_path, &outputs)?;
+        println!(
+            "\n[Export] Wrote {} epochs to {}",
+            outputs.len(),
+            out_path.display()
+        );
     }
 
     println!("==========================================================================");
