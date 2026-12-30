@@ -9,6 +9,7 @@ pub mod coords;
 pub mod corrections;
 pub mod doppler;
 pub mod ekf;
+pub mod ionosphere;
 pub mod metrics;
 pub mod orbit;
 pub mod report;
