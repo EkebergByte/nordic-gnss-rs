@@ -22,6 +22,8 @@ use nordic_gnss::doppler::{
     DopplerError,
 };
 use nordic_gnss::ekf::{Ekf, EkfConfig, EkfError, EKF_STATE_DIM};
+use nordic_gnss::ionosphere::{klobuchar_delay_l1_m, IonosphereError, KlobucharParams};
+use nordic_gnss::types::AzEl;
 use nordic_gnss::metrics::{
     compute_dop, compute_validation_report, percentile, rmse, write_epochs_csv, EpochRecord,
     MetricsError,
@@ -1729,4 +1731,107 @@ fn regression_ekf_from_spp_and_doppler() {
     assert!(ekf.velocity_ecef_mps().distance(dop.velocity_ecef_mps) < 1e-12);
     assert!((ekf.state()[6] - spp.clock_bias_m).abs() < 1e-12);
     assert!((ekf.state()[7] - dop.clock_drift_mps).abs() < 1e-12);
+}
+
+#[test]
+fn regression_klobuchar_reference_and_boundaries() {
+    let slant = |el_deg: f64| -> f64 {
+        let one_minus_el = 0.53 - el_deg.to_radians() / PI;
+        1.0 + 16.0 * one_minus_el * one_minus_el * one_minus_el
+    };
+    let night_floor = |el_deg: f64| -> f64 { SPEED_OF_LIGHT * 5.0e-9 * slant(el_deg) };
+
+    // Zero alpha must match exact nighttime floor across elevations.
+    let zero_params = KlobucharParams::new([0.0; 4], [72_000.0, 0.0, 0.0, 0.0]).unwrap();
+    let oslo = Geodetic::from_degrees(59.9139, 10.7522, 50.0);
+    for el_deg in [0.0_f64, 15.0, 45.0, 90.0] {
+        let look = AzEl::new(1.2, el_deg.to_radians());
+        let d = klobuchar_delay_l1_m(oslo, look, 43_200.0, &zero_params).unwrap();
+        assert!(
+            (d - night_floor(el_deg)).abs() < 1e-9,
+            "el={el_deg}: expected {}, got {d}",
+            night_floor(el_deg)
+        );
+    }
+
+    // Negative AMP clamps to 0.0, never below nighttime floor.
+    let neg_amp = KlobucharParams::new([-1e-7, 0.0, 0.0, 0.0], [100_000.0, 0.0, 0.0, 0.0]).unwrap();
+    let look_zenith = AzEl::new(0.0, FRAC_PI_2);
+    let d_neg = klobuchar_delay_l1_m(oslo, look_zenith, 50_400.0, &neg_amp).unwrap();
+    assert!((d_neg - night_floor(90.0)).abs() < 1e-9);
+
+    // PER < 72000 s clamps to 72000 s.
+    let low_per = KlobucharParams::new([2e-8, 0.0, 0.0, 0.0], [10_000.0, 0.0, 0.0, 0.0]).unwrap();
+    let min_per = KlobucharParams::new([2e-8, 0.0, 0.0, 0.0], [72_000.0, 0.0, 0.0, 0.0]).unwrap();
+    let d_low = klobuchar_delay_l1_m(oslo, look_zenith, 45_000.0, &low_per).unwrap();
+    let d_min = klobuchar_delay_l1_m(oslo, look_zenith, 45_000.0, &min_per).unwrap();
+    assert!((d_low - d_min).abs() < 1e-12);
+
+    // Concrete IS-GPS-200 Section 20.3.3.5.2.5 point check.
+    let ref_params = KlobucharParams::new(
+        [1.1176e-8, 1.4901e-8, -5.9605e-8, -1.1921e-7],
+        [9.0112e4, 1.1469e5, -1.9661e5, -1.3107e5],
+    )
+    .unwrap();
+    let rx = Geodetic::from_degrees(40.0, -100.0, 0.0);
+    let look = AzEl::new(210.0_f64.to_radians(), 20.0_f64.to_radians());
+    let tow = 74_400.0;
+    let d_ref = klobuchar_delay_l1_m(rx, look, tow, &ref_params).unwrap();
+
+    let lat_sc = 40.0 / 180.0;
+    let lon_sc = -100.0 / 180.0;
+    let el_sc = 20.0 / 180.0;
+    let az_rad = 210.0_f64.to_radians();
+    let psi_sc = 0.0137 / (el_sc + 0.11) - 0.022;
+    let phi_i = (lat_sc + psi_sc * az_rad.cos()).clamp(-0.416, 0.416);
+    let lam_i = lon_sc + (psi_sc * az_rad.sin()) / (phi_i * PI).cos();
+    let phi_m = phi_i + 0.064 * ((lam_i - 1.617) * PI).cos();
+    let t_loc = (43_200.0 * lam_i + tow).rem_euclid(86_400.0);
+    let a = ref_params.alpha;
+    let b = ref_params.beta;
+    let amp = (a[0] + phi_m * (a[1] + phi_m * (a[2] + phi_m * a[3]))).max(0.0);
+    let per = (b[0] + phi_m * (b[1] + phi_m * (b[2] + phi_m * b[3]))).max(72_000.0);
+    let x = TAU * (t_loc - 50_400.0) / per;
+    let f = 1.0 + 16.0 * (0.53 - el_sc).powi(3);
+    let vert = if x.abs() < 1.57 {
+        5.0e-9 + amp * (1.0 - x * x / 2.0 + x.powi(4) / 24.0)
+    } else {
+        5.0e-9
+    };
+    let expected_m = SPEED_OF_LIGHT * f * vert;
+    assert!((d_ref - expected_m).abs() < 1e-11);
+    assert!(d_ref > night_floor(20.0));
+
+    // Extreme poles at horizon must remain finite without division by zero.
+    for pole_deg in [-90.0, 90.0] {
+        let pole = Geodetic::from_degrees(pole_deg, 15.0, 0.0);
+        let d_pole = klobuchar_delay_l1_m(pole, AzEl::new(0.7, 0.0), 50_400.0, &ref_params).unwrap();
+        assert!(d_pole.is_finite() && d_pole >= night_floor(0.0) - 1e-9);
+    }
+
+    // Invalid inputs must fail explicitly.
+    assert!(matches!(
+        KlobucharParams::new([f64::NAN, 0.0, 0.0, 0.0], [72_000.0, 0.0, 0.0, 0.0]),
+        Err(IonosphereError::InvalidParameters)
+    ));
+    assert!(matches!(
+        KlobucharParams::new([0.0; 4], [72_000.0, 0.0, f64::INFINITY, 0.0]),
+        Err(IonosphereError::InvalidParameters)
+    ));
+    assert!(matches!(
+        klobuchar_delay_l1_m(Geodetic::from_degrees(90.5, 0.0, 0.0), look, 0.0, &ref_params),
+        Err(IonosphereError::LatitudeOutOfRange { .. })
+    ));
+    assert!(matches!(
+        klobuchar_delay_l1_m(oslo, AzEl::new(0.0, -0.01), 0.0, &ref_params),
+        Err(IonosphereError::ElevationOutOfRange { .. })
+    ));
+    assert!(matches!(
+        klobuchar_delay_l1_m(oslo, AzEl::new(0.0, FRAC_PI_2 + 0.01), 0.0, &ref_params),
+        Err(IonosphereError::ElevationOutOfRange { .. })
+    ));
+    assert!(matches!(
+        klobuchar_delay_l1_m(oslo, look, f64::NAN, &ref_params),
+        Err(IonosphereError::NonFiniteInput { .. })
+    ));
 }

@@ -18,6 +18,8 @@ use nordic_gnss::corrections::{
 };
 use nordic_gnss::doppler::{solve_doppler_velocity, DopplerConfig, DopplerError};
 use nordic_gnss::ekf::{Ekf, EkfConfig, EKF_STATE_DIM};
+use nordic_gnss::ionosphere::{klobuchar_delay_l1_m, KlobucharParams};
+use nordic_gnss::types::AzEl;
 use nordic_gnss::metrics::{compute_dop, percentile, rmse};
 use nordic_gnss::orbit::{compute_satellite_state, solve_kepler, GpsEphemeris};
 use nordic_gnss::solver::{
@@ -1053,5 +1055,92 @@ fn invariant_solver_and_doppler_permutation_and_weight_scale() {
                 assert!((x1[i] - x2[i]).abs() <= tol);
             }
         }
+    }
+}
+
+#[test]
+fn invariant_klobuchar_axioms() {
+    let mut rng = DeterministicRng::from_seed(0xC10B_0001_2026_1230);
+    let crit_lat_deg = [-90.0, -75.0, 0.0, 75.0, 90.0];
+    let crit_el_deg = [0.0, 5.0, 10.0, 45.0, 90.0];
+    let crit_tow = [0.0, 50_400.0, 86_400.0, 604_800.0];
+
+    let slant = |el_rad: f64| -> f64 {
+        let t = 0.53 - el_rad / PI;
+        1.0 + 16.0 * t * t * t
+    };
+
+    for _ in 0..5_000 {
+        let lat_deg = rng.next_biased_f64(-90.0, 90.0, &crit_lat_deg, 1.0);
+        let lon_deg = rng.next_range_f64(-180.0, 180.0);
+        let az_rad = rng.next_range_f64(0.0, TAU);
+        let el_deg = rng.next_biased_f64(0.0, 90.0, &crit_el_deg, 0.5);
+        let tow = rng.next_biased_f64(0.0, SECONDS_PER_WEEK, &crit_tow, 60.0);
+
+        let params = KlobucharParams::new(
+            [
+                rng.next_range_f64(0.0, 5e-8),
+                rng.next_range_f64(-5e-8, 5e-8),
+                rng.next_range_f64(-5e-8, 5e-8),
+                rng.next_range_f64(-5e-8, 5e-8),
+            ],
+            [
+                rng.next_range_f64(72_000.0, 180_000.0),
+                rng.next_range_f64(-1e5, 1e5),
+                rng.next_range_f64(-1e5, 1e5),
+                rng.next_range_f64(-1e5, 1e5),
+            ],
+        )
+        .unwrap();
+
+        let geo = Geodetic::from_degrees(lat_deg, lon_deg, 0.0);
+        let look = AzEl::new(az_rad, el_deg.to_radians());
+        let d = klobuchar_delay_l1_m(geo, look, tow, &params).unwrap();
+
+        // Axiom 1: finite and bounded below by nighttime floor.
+        let floor = SPEED_OF_LIGHT * 5.0e-9 * slant(look.el_rad);
+        assert!(d.is_finite() && d >= floor - 1e-9, "delay {d} below floor {floor}");
+
+        // Axiom 2: diurnal periodicity over 86400 s.
+        let d_plus = klobuchar_delay_l1_m(geo, look, tow + 86_400.0, &params).unwrap();
+        let d_minus = klobuchar_delay_l1_m(geo, look, tow - 86_400.0, &params).unwrap();
+        let per_tol = 1e-9 * d.max(1.0);
+        assert!((d - d_plus).abs() <= per_tol);
+        assert!((d - d_minus).abs() <= per_tol);
+
+        // Axiom 3: 2*pi periodicity in longitude and azimuth.
+        let geo_wrap = Geodetic::new(geo.lat_rad, geo.lon_rad + TAU, 0.0);
+        let look_wrap = AzEl::new(look.az_rad + TAU, look.el_rad);
+        let d_lon = klobuchar_delay_l1_m(geo_wrap, look, tow, &params).unwrap();
+        let d_az = klobuchar_delay_l1_m(geo, look_wrap, tow, &params).unwrap();
+        assert!((d - d_lon).abs() <= per_tol);
+        assert!((d - d_az).abs() <= per_tol);
+
+        // Axiom 4: strict elevation monotonicity of slant factor with zero alpha.
+        if el_deg < 89.0 {
+            let zero = KlobucharParams::new([0.0; 4], params.beta).unwrap();
+            let d_lo = klobuchar_delay_l1_m(geo, look, tow, &zero).unwrap();
+            let d_hi = klobuchar_delay_l1_m(
+                geo,
+                AzEl::new(az_rad, (el_deg + 1.0).to_radians()),
+                tow,
+                &zero,
+            )
+            .unwrap();
+            assert!(d_lo > d_hi, "slant factor not decreasing at el={el_deg}");
+        }
+
+        // Axiom 5: positive amplitude scaling linearity above the nighttime floor.
+        let pos_params = KlobucharParams::new(
+            [rng.next_range_f64(1e-9, 3e-8), 0.0, 0.0, 0.0],
+            params.beta,
+        )
+        .unwrap();
+        let k = rng.next_range_f64(0.25, 4.0);
+        let scaled_params = KlobucharParams::new([pos_params.alpha[0] * k, 0.0, 0.0, 0.0], params.beta).unwrap();
+        let d1 = klobuchar_delay_l1_m(geo, look, tow, &pos_params).unwrap();
+        let dk = klobuchar_delay_l1_m(geo, look, tow, &scaled_params).unwrap();
+        let lin_tol = 1e-9 * dk.max(floor).max(1.0);
+        assert!(((dk - floor) - k * (d1 - floor)).abs() <= lin_tol);
     }
 }

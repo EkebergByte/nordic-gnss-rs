@@ -9,6 +9,8 @@ use nordic_gnss::corrections::{
 };
 use nordic_gnss::doppler::{doppler_to_range_rate_mps, solve_doppler_velocity, DopplerConfig};
 use nordic_gnss::ekf::{Ekf, EkfConfig, EKF_STATE_DIM};
+use nordic_gnss::ionosphere::{klobuchar_delay_l1_m, KlobucharParams};
+use nordic_gnss::types::AzEl;
 use nordic_gnss::metrics::rmse;
 use nordic_gnss::orbit::{compute_satellite_state, solve_kepler};
 use nordic_gnss::rinex::{
@@ -400,6 +402,14 @@ fn fuzz_bit_level_ieee754_extremes_on_math_core() {
         }
         if let Ok(sol) = solve_doppler_velocity(&[], &[x], v, &DopplerConfig::full()) {
             assert!(sol.velocity_ecef_mps.is_finite() && sol.clock_drift_mps.is_finite());
+        }
+        if let Ok(kp) = KlobucharParams::new([x, -x, x, -x], [x, x, -x, x]) {
+            if let Ok(d) = klobuchar_delay_l1_m(g, AzEl::new(x, x), x, &kp) {
+                assert!(
+                    d.is_finite() && d >= 0.0,
+                    "klobuchar_delay_l1_m invalid for bits={bits:#x}"
+                );
+            }
         }
     }
 }
