@@ -471,6 +471,15 @@ pub fn write_comparison_html_report(
 
   <section class="grid">
     <div class="card">
+      <div id="enu-plot">{enu_svg}</div>
+      <div class="legend">
+        <span><i class="sw" style="background:#b45309"></i>East</span>
+        <span><i class="sw" style="background:#1d4ed8"></i>North</span>
+        <span><i class="sw" style="background:#15803d"></i>Up</span>
+      </div>
+    </div>
+
+    <div class="card">
       <div class="sky-wrap">
         <svg viewBox="0 0 380 380" width="520" height="520" xmlns="http://www.w3.org/2000/svg">
           <circle cx="190" cy="190" r="142" fill="#f7f4ed" stroke="#1b2a36" stroke-width="1.3"/>
@@ -486,15 +495,6 @@ pub fn write_comparison_html_report(
           <text x="196" y="98" font-family="Consolas,monospace" font-size="11" fill="#52616e">30&deg;</text>
           {sat_svg_nodes}
         </svg>
-      </div>
-    </div>
-
-    <div class="card">
-      <div id="enu-plot">{enu_svg}</div>
-      <div class="legend">
-        <span><i class="sw" style="background:#b45309"></i>East</span>
-        <span><i class="sw" style="background:#1d4ed8"></i>North</span>
-        <span><i class="sw" style="background:#15803d"></i>Up</span>
       </div>
     </div>
   </section>
