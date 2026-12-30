@@ -19,7 +19,7 @@ Interactive HTML report generated from 24-hour `OSLS` validation:
 
 | ENU Error & Summary (`OSLS`) | Skyplot & Satellites (`OSLS`) |
 | :---: | :---: |
-| ![OSLS ENU Error and Summary](assets/1.png?v=2) | ![OSLS Skyplot and Satellites](assets/2.png?v=2) |
+| ![OSLS ENU Error and Summary](assets/dashboard_enu.png) | ![OSLS Skyplot and Satellites](assets/dashboard_skyplot.png) |
 
 ## Results
 
