@@ -29,7 +29,7 @@ Static 24-hour validation on `OSLS` in Oslo, 2880/2880 epochs, 10° elevation ma
 
 ## Quick start
 
-Two-hour samples for `OSLS` (Oslo), `ALIC` (Alice Springs), and `CAS1` (Casey Station) are included in `data/samples/`. Run Oslo with defaults:
+Two-hour samples for `OSLS`, `ALIC`, and `CAS1` are included in `data/samples/`. One command runs all three phases and opens the interactive report where you can switch between `V1`, `V2`, and `V3` directly in the browser:
 
 ```bash
 git clone https://github.com/EkebergByte/nordic-gnss-rs.git
@@ -38,19 +38,16 @@ cargo run --release
 ```
 
 ```bash
-cargo run --release -- OSLS --v1        # Phase 1: bare GPS L1 SPP
-cargo run --release -- OSLS --v2        # Phase 2: full physics WLS (L1/L2)
-cargo run --release -- OSLS --v3        # Phase 3: 8-state EKF + Doppler + Klobuchar L1
-cargo run --release -- OSLS --ablation  # 6-step Phase 1 -> Phase 2 table
-cargo run --release -- ALIC --v2        # Alice Springs, Australia
-cargo run --release -- CAS1 --ablation  # Casey Station, Antarctica
+cargo run --release -- ALIC
+cargo run --release -- CAS1
+cargo run --release -- OSLS --ablation
 ```
 
 | Flag | Description |
 | :--- | :--- |
 | `[CODE]` or `--station <CODE>` | Auto-discovers station and `BRDC` files (`data/raw/` first, then `data/samples/`). Defaults to `OSLS`. |
-| `--v1` / `--v2` / `--v3` | `--v1` bare GPS L1 SPP, `--v2` full physics WLS, `--v3` 8-state EKF with Doppler and Klobuchar L1. |
-| `--static` / `--dynamic` | Explicit `--v3` EKF preset. Defaults to `static` when a reference position is available. |
+| `--v1` / `--v2` / `--v3` | Selects the initial mode shown in the terminal and HTML report. |
+| `--static` / `--dynamic` | Explicit EKF preset for `V3`. Defaults to `static` when a reference position is available. |
 | `--ablation` | Run all 6 cumulative stages from Phase 1 to Phase 2. |
 | `--dir <path>` | Override the search directory for station files. |
 | `--out <path>` | Export per-epoch results to CSV. |

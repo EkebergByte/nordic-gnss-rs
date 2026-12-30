@@ -15,7 +15,9 @@ use nordic_gnss::metrics::{
     ValidationReport,
 };
 use nordic_gnss::orbit::GpsEphemeris;
-use nordic_gnss::report::write_html_report;
+use nordic_gnss::report::{
+    build_enu_svg_from_series, format_kpi_html, write_comparison_html_report, ModeView,
+};
 use nordic_gnss::rinex::{
     parse_klobuchar_file, parse_navigation_file, parse_observation_file, ObservationFile,
 };
@@ -646,26 +648,253 @@ fn run(cli: CliArgs) -> Result<(), Box<dyn std::error::Error>> {
             "report_{}.html",
             cli.station_label.to_ascii_lowercase()
         ));
-        write_html_report(
-            &html_path,
-            &cli.station_label,
-            phase_tag,
-            &records,
-            reference.as_ref(),
-            validation_report.as_ref(),
-        )?;
-        println!(
-            "\n[Map Dashboard] Saved interactive report to {}",
-            html_path.display()
-        );
+        let mut views = Vec::new();
+        let klobuchar = parse_klobuchar_file(&cli.nav_path)?;
 
-        if cli.open_report {
-            open_in_browser(&html_path);
+        // Build V1 view.
+        let v1_cfg = SolverConfig {
+            elevation_mask_deg: cli.elevation_mask_deg,
+            ..SolverConfig::phase1_bare()
+        };
+        if let Ok((v1_recs, _)) = evaluate_config(&obs_file, &ephemerides, reference.as_ref(), &v1_cfg, true) {
+            if !v1_recs.is_empty() {
+                if let Ok(v1_view) = mode_view_from_records("v1", &v1_recs, obs_file.epochs.len(), reference.is_some()) {
+                    views.push(v1_view);
+                }
+            }
+        }
+
+        // Build V2 view (when L2 data yields solved epochs).
+        let v2_cfg = SolverConfig {
+            elevation_mask_deg: cli.elevation_mask_deg,
+            ..SolverConfig::phase2_full()
+        };
+        if let Ok((v2_recs, _)) = evaluate_config(&obs_file, &ephemerides, reference.as_ref(), &v2_cfg, true) {
+            if !v2_recs.is_empty() {
+                if let Ok(v2_view) = mode_view_from_records("v2", &v2_recs, obs_file.epochs.len(), reference.is_some()) {
+                    views.push(v2_view);
+                }
+            }
+        }
+
+        // Build V3 view (8-state EKF + Doppler + Klobuchar L1).
+        if let Ok(v3_outputs) = compute_phase3_outputs(&obs_file, &ephemerides, reference.as_ref(), cli.elevation_mask_deg, klobuchar, cli.ekf_preset) {
+            if !v3_outputs.is_empty() {
+                if let Ok(v3_view) = mode_view_from_ekf(&v3_outputs, obs_file.epochs.len(), reference.as_ref()) {
+                    views.push(v3_view);
+                }
+            }
+        }
+
+        let initial_mode = match cli.mode {
+            RunMode::Phase1 => "v1",
+            RunMode::Phase2 | RunMode::Ablation => "v2",
+            RunMode::Phase3 => "v3",
+        };
+        let first = &records[0];
+        let station_geo = reference.map(|r| r.geo).unwrap_or(first.geodetic);
+        let station_ecef = reference.map(|r| r.ecef).unwrap_or(first.solution.pos_ecef);
+        let _ = phase_tag;
+        let _ = validation_report;
+
+        if !views.is_empty() {
+            write_comparison_html_report(
+                &html_path,
+                &cli.station_label,
+                initial_mode,
+                station_geo,
+                station_ecef,
+                &first.solution,
+                obs_file.epochs.len(),
+                &views,
+            )?;
+            println!(
+                "\n[Map Dashboard] Saved interactive V1/V2/V3 report to {}",
+                html_path.display()
+            );
+
+            if cli.open_report {
+                open_in_browser(&html_path);
+            }
         }
     }
 
     println!("==========================================================================");
     Ok(())
+}
+
+fn mode_view_from_records(
+    id: &'static str,
+    records: &[EpochRecord],
+    epochs_total: usize,
+    has_ref: bool,
+) -> Result<ModeView, Box<dyn std::error::Error>> {
+    let kpi_html = if has_ref {
+        let rep = compute_validation_report(records, epochs_total)?;
+        format_kpi_html(&rep, None)
+    } else {
+        format!(
+            "<div class=\"kpi\"><span class=\"k\">Solved</span><span class=\"v\">{}/{}</span></div>\
+             <div class=\"kpi\"><span class=\"k\">PDOP</span><span class=\"v\">{:.2}</span></div>",
+            records.len(),
+            epochs_total,
+            records[0].dop.pdop
+        )
+    };
+    let mut times = Vec::with_capacity(records.len());
+    let mut east = Vec::with_capacity(records.len());
+    let mut north = Vec::with_capacity(records.len());
+    let mut up = Vec::with_capacity(records.len());
+    for rec in records {
+        if let Some(enu) = rec.enu_error {
+            times.push(rec.time.tow());
+            east.push(enu.east_m);
+            north.push(enu.north_m);
+            up.push(enu.up_m);
+        }
+    }
+    Ok(ModeView {
+        id,
+        kpi_html,
+        enu_svg: build_enu_svg_from_series(&times, &east, &north, &up),
+    })
+}
+
+fn compute_phase3_outputs(
+    obs_file: &ObservationFile,
+    ephemerides: &[GpsEphemeris],
+    reference: Option<&ReferencePoint>,
+    elevation_mask_deg: f64,
+    klobuchar: Option<nordic_gnss::ionosphere::KlobucharParams>,
+    preset: Option<EkfPreset>,
+) -> Result<Vec<EkfEpochOutput>, Box<dyn std::error::Error>> {
+    let resolved = preset.unwrap_or(if reference.is_some() {
+        EkfPreset::Static
+    } else {
+        EkfPreset::Dynamic
+    });
+    let base_cfg = match resolved {
+        EkfPreset::Static => EkfConfig::static_receiver(),
+        EkfPreset::Dynamic => EkfConfig::dynamic(),
+    };
+    let ekf_cfg = EkfConfig {
+        elevation_mask_deg,
+        klobuchar,
+        ..base_cfg
+    };
+    let init_spp_cfg = SolverConfig {
+        elevation_mask_deg,
+        use_sagnac: true,
+        use_relativity: true,
+        use_troposphere: true,
+        use_ionosphere_free: false,
+        klobuchar,
+        use_elevation_weights: true,
+        ..SolverConfig::phase1_bare()
+    };
+    let dop_cfg = DopplerConfig {
+        elevation_mask_deg,
+        ..DopplerConfig::full()
+    };
+
+    let mut ekf: Option<Ekf> = None;
+    let mut outputs: Vec<EkfEpochOutput> = Vec::with_capacity(obs_file.epochs.len());
+    for epoch in &obs_file.epochs {
+        if ekf.is_none() {
+            let Ok(spp) = solve_epoch(epoch, ephemerides, &init_spp_cfg) else {
+                continue;
+            };
+            let dop = solve_epoch_velocity(epoch, ephemerides, spp.pos_ecef, &dop_cfg);
+            let filter = match dop {
+                Ok(ref vel) => Ekf::from_spp_and_doppler(&spp, vel, epoch.time, ekf_cfg)?,
+                Err(_) => Ekf::from_spp(&spp, epoch.time, ekf_cfg)?,
+            };
+            let (vel_ecef_mps, clock_drift_mps, dopplers_used) = match dop {
+                Ok(vel) => (vel.velocity_ecef_mps, vel.clock_drift_mps, vel.satellites_used),
+                Err(_) => (Vec3::zero(), 0.0, 0),
+            };
+            outputs.push(EkfEpochOutput {
+                time: epoch.time,
+                pos_ecef_m: spp.pos_ecef,
+                vel_ecef_mps,
+                clock_bias_m: spp.clock_bias_m,
+                clock_drift_mps,
+                covariance: *filter.covariance(),
+                pseudoranges_used: spp.satellites_used,
+                dopplers_used,
+                rejected_observations: 0,
+                pr_residuals_m: spp.residuals_m,
+                doppler_residuals_mps: Vec::new(),
+            });
+            ekf = Some(filter);
+            continue;
+        }
+        if let Some(filter) = ekf.as_mut() {
+            if let Ok(out) = filter.step(epoch, ephemerides) {
+                outputs.push(out);
+            }
+        }
+    }
+    Ok(outputs)
+}
+
+fn mode_view_from_ekf(
+    outputs: &[EkfEpochOutput],
+    epochs_total: usize,
+    reference: Option<&ReferencePoint>,
+) -> Result<ModeView, Box<dyn std::error::Error>> {
+    let mut times = Vec::with_capacity(outputs.len());
+    let mut east = Vec::with_capacity(outputs.len());
+    let mut north = Vec::with_capacity(outputs.len());
+    let mut up = Vec::with_capacity(outputs.len());
+    let mut err_3d = Vec::with_capacity(outputs.len());
+    let mut horiz = Vec::with_capacity(outputs.len());
+    let mut vel_3d = Vec::with_capacity(outputs.len());
+
+    if let Some(rp) = reference {
+        for out in outputs {
+            let enu = ecef_to_enu(out.pos_ecef_m, rp)?;
+            times.push(out.time.tow());
+            east.push(enu.east_m);
+            north.push(enu.north_m);
+            up.push(enu.up_m);
+            horiz.push(enu.horizontal_norm());
+            err_3d.push(enu.norm_3d());
+            vel_3d.push(out.vel_ecef_mps.norm());
+        }
+    }
+
+    let kpi_html = if !err_3d.is_empty() {
+        let rep = ValidationReport {
+            epochs_total,
+            epochs_solved: outputs.len(),
+            epochs_validated: err_3d.len(),
+            rmse_east_m: rmse(&east)?,
+            rmse_north_m: rmse(&north)?,
+            rmse_up_m: rmse(&up)?,
+            rmse_horizontal_m: rmse(&horiz)?,
+            rmse_3d_m: rmse(&err_3d)?,
+            p95_horizontal_m: percentile(&horiz, 95.0)?,
+            p95_3d_m: percentile(&err_3d, 95.0)?,
+            max_3d_m: err_3d.iter().copied().fold(0.0_f64, f64::max),
+            mean_pdop: 0.0,
+            mean_hdop: 0.0,
+            mean_vdop: 0.0,
+        };
+        format_kpi_html(&rep, Some(rmse(&vel_3d)?))
+    } else {
+        format!(
+            "<div class=\"kpi\"><span class=\"k\">Solved</span><span class=\"v\">{}/{}</span></div>",
+            outputs.len(),
+            epochs_total
+        )
+    };
+
+    Ok(ModeView {
+        id: "v3",
+        kpi_html,
+        enu_svg: build_enu_svg_from_series(&times, &east, &north, &up),
+    })
 }
 
 fn write_phase3_csv(path: &Path, outputs: &[EkfEpochOutput]) -> Result<(), Box<dyn std::error::Error>> {
