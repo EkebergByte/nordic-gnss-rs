@@ -34,6 +34,7 @@ cargo run --release
 ```bash
 cargo run --release -- OSLS --v1        # Phase 1: bare GPS L1 SPP
 cargo run --release -- OSLS --v2        # Phase 2: full physics WLS (L1/L2)
+cargo run --release -- OSLS --v3        # Phase 3: 8-state EKF + Doppler + Klobuchar L1
 cargo run --release -- OSLS --ablation  # 6-step Phase 1 -> Phase 2 table
 cargo run --release -- ALIC --v2        # Alice Springs, Australia
 cargo run --release -- CAS1 --ablation  # Casey Station, Antarctica
@@ -42,7 +43,8 @@ cargo run --release -- CAS1 --ablation  # Casey Station, Antarctica
 | Flag | Description |
 | :--- | :--- |
 | `[CODE]` or `--station <CODE>` | Auto-discovers station and `BRDC` files (`data/raw/` first, then `data/samples/`). Defaults to `OSLS`. |
-| `--v1` / `--v2` | `--v1` bare GPS L1 SPP, `--v2` full physics WLS (default). |
+| `--v1` / `--v2` / `--v3` | `--v1` bare GPS L1 SPP, `--v2` full physics WLS, `--v3` 8-state EKF with Doppler and Klobuchar L1. |
+| `--static` / `--dynamic` | Explicit `--v3` EKF preset. Defaults to `static` when a reference position is available. |
 | `--ablation` | Run all 6 cumulative stages from Phase 1 to Phase 2. |
 | `--dir <path>` | Override the search directory for station files. |
 | `--out <path>` | Export per-epoch results to CSV. |
@@ -62,6 +64,6 @@ cargo run --release -- CAS1 --ablation  # Casey Station, Antarctica
 
 - ✅ Phase 1: bare GPS L1 SPP, RINEX parser, Kepler orbits, Gauss-Newton LS, WGS84/ENU, DOP, HTML viewer.
 - ✅ Phase 2: Sagnac rotation, relativity, Saastamoinen troposphere, `L1`/`L2` Ionosphere-Free, elevation WLS, `--ablation`.
-- ⬜ Phase 3: EKF with Doppler velocity, DGNSS from `OSLS`, Google GNSSLogger walks in Oslo.
+- ✅ Phase 3: analytical satellite velocity, Doppler WLS, 8-state EKF with Joseph covariance update, Klobuchar L1, `--v3` CLI and HTML plot, Oslo walk baseline.
 - ⬜ Phase 4: Huber / RANSAC multipath rejection and RAIM / spoofing detection.
 - ⬜ Phase 5: Carrier-phase RTK, Galileo, live NTRIP / RTCM 3.2.

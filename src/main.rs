@@ -33,6 +33,12 @@ enum RunMode {
     Ablation,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum EkfPreset {
+    Static,
+    Dynamic,
+}
+
 struct CliArgs {
     station_label: String,
     obs_path: PathBuf,
@@ -42,6 +48,7 @@ struct CliArgs {
     ref_ecef_override: Option<Vec3>,
     open_report: bool,
     mode: RunMode,
+    ekf_preset: Option<EkfPreset>,
 }
 
 fn print_usage() {
@@ -62,6 +69,8 @@ fn print_usage() {
          --v1               Run Phase 1 (bare GPS L1 SPP baseline)\n  \
          --v2               Run Phase 2 (full physics WLS, default)\n  \
          --v3               Run Phase 3 (8-state EKF with Doppler and Klobuchar L1)\n  \
+         --static           Force static_receiver preset in --v3 mode\n  \
+         --dynamic          Force dynamic preset in --v3 mode\n  \
          --ablation         Run 6-step ablation study (Phase 1 -> Phase 2) and print comparison table\n  \
          --station <CODE>   Explicit station code (same as passing CODE directly)\n  \
          --dir <path>       Custom directory to search for station files\n  \
@@ -154,6 +163,7 @@ fn parse_args() -> Result<CliArgs, String> {
     let mut ref_ecef_override: Option<Vec3> = None;
     let mut open_report = true;
     let mut mode = RunMode::Phase2;
+    let mut ekf_preset: Option<EkfPreset> = None;
 
     let mut i = 0;
     while i < args.len() {
@@ -161,6 +171,8 @@ fn parse_args() -> Result<CliArgs, String> {
             "-v1" | "--v1" => mode = RunMode::Phase1,
             "-v2" | "--v2" => mode = RunMode::Phase2,
             "-v3" | "--v3" => mode = RunMode::Phase3,
+            "--static" => ekf_preset = Some(EkfPreset::Static),
+            "--dynamic" => ekf_preset = Some(EkfPreset::Dynamic),
             "--ablation" => mode = RunMode::Ablation,
             "--no-open" => open_report = false,
             "--station" => {
@@ -257,6 +269,7 @@ fn parse_args() -> Result<CliArgs, String> {
         ref_ecef_override,
         open_report,
         mode,
+        ekf_preset,
     })
 }
 
@@ -686,6 +699,96 @@ fn write_phase3_csv(path: &Path, outputs: &[EkfEpochOutput]) -> Result<(), Box<d
     Ok(())
 }
 
+fn svg_polyline(values: &[f64], width: f64, height: f64, pad: f64, max_val: f64) -> String {
+    if values.is_empty() || !max_val.is_finite() || max_val <= 0.0 {
+        return String::new();
+    }
+    let inner_w = width - 2.0 * pad;
+    let inner_h = height - 2.0 * pad;
+    let denom = (values.len().saturating_sub(1)).max(1) as f64;
+    let mut pts = String::with_capacity(values.len() * 14);
+    for (i, &v) in values.iter().enumerate() {
+        let x = pad + (i as f64 / denom) * inner_w;
+        let clamped = v.clamp(0.0, max_val);
+        let y = height - pad - (clamped / max_val) * inner_h;
+        if i > 0 {
+            pts.push(' ');
+        }
+        pts.push_str(&format!("{x:.1},{y:.1}"));
+    }
+    pts
+}
+
+fn write_phase3_html_report(
+    path: &Path,
+    station: &str,
+    preset: &str,
+    outputs: &[EkfEpochOutput],
+    reference: Option<&ReferencePoint>,
+) -> Result<(), Box<dyn std::error::Error>> {
+    let speeds: Vec<f64> = outputs.iter().map(|o| o.vel_ecef_mps.norm()).collect();
+    let max_speed = speeds.iter().copied().fold(0.0_f64, f64::max).max(1e-3);
+    let speed_pts = svg_polyline(&speeds, 900.0, 220.0, 32.0, max_speed);
+
+    let (top_title, top_pts, top_max) = if let Some(rp) = reference {
+        let errs: Vec<f64> = outputs
+            .iter()
+            .filter_map(|o| ecef_to_enu(o.pos_ecef_m, rp).ok().map(|e| e.norm_3d()))
+            .collect();
+        let m = errs.iter().copied().fold(0.0_f64, f64::max).max(1e-3);
+        ("3D Position Error [m]", svg_polyline(&errs, 900.0, 220.0, 32.0, m), m)
+    } else {
+        let mut xs = Vec::with_capacity(outputs.len());
+        let mut ys = Vec::with_capacity(outputs.len());
+        if let Some(first) = outputs.first() {
+            if let Ok(origin) = ReferencePoint::from_ecef(first.pos_ecef_m) {
+                for o in outputs {
+                    if let Ok(e) = ecef_to_enu(o.pos_ecef_m, &origin) {
+                        xs.push(e.east_m);
+                        ys.push(e.north_m);
+                    }
+                }
+            }
+        }
+        let min_x = xs.iter().copied().fold(f64::INFINITY, f64::min);
+        let max_x = xs.iter().copied().fold(f64::NEG_INFINITY, f64::max);
+        let min_y = ys.iter().copied().fold(f64::INFINITY, f64::min);
+        let max_y = ys.iter().copied().fold(f64::NEG_INFINITY, f64::max);
+        let span = (max_x - min_x).max(max_y - min_y).max(1.0);
+        let mut pts = String::new();
+        for (i, (&x, &y)) in xs.iter().zip(ys.iter()).enumerate() {
+            let sx = 32.0 + ((x - min_x) / span) * 836.0;
+            let sy = 188.0 - ((y - min_y) / span) * 156.0;
+            if i > 0 {
+                pts.push(' ');
+            }
+            pts.push_str(&format!("{sx:.1},{sy:.1}"));
+        }
+        ("Local ENU Track [m]", pts, span)
+    };
+
+    let file = File::create(path)?;
+    let mut w = BufWriter::new(file);
+    writeln!(
+        w,
+        "<!doctype html><html><head><meta charset=\"utf-8\"><title>{station} Phase 3 EKF</title>\
+         <style>body{{background:#0f172a;color:#e2e8f0;font-family:monospace;padding:24px;}}\
+         h1{{font-size:18px;margin:0 0 8px;}}p{{color:#94a3b8;margin:0 0 20px;}}\
+         .card{{background:#1e293b;border:1px solid #334155;border-radius:8px;padding:16px;margin-bottom:16px;}}\
+         svg{{width:100%;height:auto;display:block;}}</style></head><body>\
+         <h1>{station} · Phase 3 EKF · {preset}</h1>\
+         <p>{} epochs solved</p>\
+         <div class=\"card\"><div>{top_title} (max/span: {top_max:.3})</div>\
+         <svg viewBox=\"0 0 900 220\"><polyline fill=\"none\" stroke=\"#38bdf8\" stroke-width=\"2\" points=\"{top_pts}\"/></svg></div>\
+         <div class=\"card\"><div>3D Speed [m/s] (max: {max_speed:.4})</div>\
+         <svg viewBox=\"0 0 900 220\"><polyline fill=\"none\" stroke=\"#34d399\" stroke-width=\"2\" points=\"{speed_pts}\"/></svg></div>\
+         </body></html>",
+        outputs.len()
+    )?;
+    w.flush()?;
+    Ok(())
+}
+
 fn run_phase3(
     cli: &CliArgs,
     obs_file: &ObservationFile,
@@ -693,10 +796,14 @@ fn run_phase3(
     reference: Option<&ReferencePoint>,
 ) -> Result<(), Box<dyn std::error::Error>> {
     let klobuchar = parse_klobuchar_file(&cli.nav_path)?;
-    let (preset_name, base_cfg) = if reference.is_some() {
-        ("static_receiver", EkfConfig::static_receiver())
+    let resolved_preset = cli.ekf_preset.unwrap_or(if reference.is_some() {
+        EkfPreset::Static
     } else {
-        ("dynamic", EkfConfig::dynamic())
+        EkfPreset::Dynamic
+    });
+    let (preset_name, base_cfg) = match resolved_preset {
+        EkfPreset::Static => ("static_receiver", EkfConfig::static_receiver()),
+        EkfPreset::Dynamic => ("dynamic", EkfConfig::dynamic()),
     };
     let ekf_cfg = EkfConfig {
         elevation_mask_deg: cli.elevation_mask_deg,
@@ -834,6 +941,32 @@ fn run_phase3(
             outputs.len(),
             out_path.display()
         );
+    }
+
+    if !outputs.is_empty() {
+        let report_dir = if Path::new(RAW_DATA_DIR).is_dir() {
+            PathBuf::from(RAW_DATA_DIR)
+        } else {
+            env::temp_dir()
+        };
+        let html_path = report_dir.join(format!(
+            "report_{}_v3.html",
+            cli.station_label.to_ascii_lowercase()
+        ));
+        write_phase3_html_report(
+            &html_path,
+            &cli.station_label,
+            preset_name,
+            &outputs,
+            reference,
+        )?;
+        println!(
+            "\n[Report] Saved Phase 3 HTML plot to {}",
+            html_path.display()
+        );
+        if cli.open_report {
+            open_in_browser(&html_path);
+        }
     }
 
     println!("==========================================================================");
