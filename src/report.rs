@@ -218,20 +218,52 @@ pub fn write_comparison_html_report(
   }}
   .kpis {{
     display: grid;
-    grid-template-columns: repeat(auto-fit, minmax(145px, 1fr));
-    gap: 10px;
+    grid-template-columns: repeat(3, 1fr);
+    gap: 14px;
     margin-bottom: 20px;
   }}
+  @media (max-width: 760px) {{
+    .kpis {{ grid-template-columns: repeat(2, 1fr); }}
+  }}
+  @media (max-width: 500px) {{
+    .kpis {{ grid-template-columns: 1fr; }}
+  }}
   .kpi {{
+    display: flex;
+    align-items: center;
+    gap: 14px;
     background: var(--sheet);
     border: 1px solid var(--rule);
-    border-top: 3px solid var(--accent);
-    padding: 12px 14px;
-    border-radius: 3px;
+    border-left: 4px solid var(--accent);
+    padding: 16px 18px;
+    border-radius: 4px;
+    box-shadow: 0 2px 6px rgba(27, 42, 54, 0.04);
   }}
+  .kpi-ico {{
+    flex: 0 0 54px;
+    width: 54px;
+    height: 54px;
+    border: 1px dashed var(--rule);
+    border-radius: 4px;
+    background: #f7f4ed;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+  }}
+  .kpi-ico svg {{
+    width: 46px;
+    height: 46px;
+    stroke: var(--ink);
+    fill: none;
+    stroke-width: 1.3;
+    stroke-linecap: round;
+    stroke-linejoin: round;
+  }}
+  .kpi-body {{ min-width: 0; }}
   .kpi .k {{
     display: block;
-    font-size: 11px;
+    font-size: 12px;
+    font-weight: 700;
     text-transform: uppercase;
     letter-spacing: 0.08em;
     color: var(--muted);
@@ -240,9 +272,10 @@ pub fn write_comparison_html_report(
     display: block;
     margin-top: 4px;
     font-family: "Consolas", "Lucida Console", monospace;
-    font-size: 20px;
+    font-size: 24px;
     font-weight: 700;
     font-variant-numeric: tabular-nums;
+    white-space: nowrap;
   }}
   .grid {{
     display: grid;
@@ -298,20 +331,20 @@ pub fn write_comparison_html_report(
     width: 100%;
     border-collapse: collapse;
     font-family: "Consolas", "Lucida Console", monospace;
-    font-size: 12.5px;
+    font-size: 15px;
     font-variant-numeric: tabular-nums;
   }}
   th {{
     text-align: left;
-    padding: 7px 8px;
-    border-bottom: 1.5px solid var(--ink);
+    padding: 10px 12px;
+    border-bottom: 2px solid var(--ink);
     color: var(--muted);
-    font-size: 11px;
+    font-size: 12.5px;
     text-transform: uppercase;
     letter-spacing: 0.06em;
   }}
   td {{
-    padding: 6px 8px;
+    padding: 10px 12px;
     border-bottom: 1px solid #e7e1d4;
   }}
   td.prn {{ font-weight: 700; color: var(--accent); }}
@@ -674,24 +707,32 @@ pub fn write_comparison_html_report(
     fs::write(path, html)
 }
 
-/// Builds KPI cards HTML from a validation report.
+/// Builds KPI cards HTML with geodetic drafting SVG icons from a validation report.
 pub fn format_kpi_html(report: &ValidationReport, vel_rmse_3d_mps: Option<f64>) -> String {
-    let vel_card = match vel_rmse_3d_mps {
+    let ico_3d = "<svg viewBox=\"0 0 48 48\"><circle cx=\"24\" cy=\"24\" r=\"15\" stroke-dasharray=\"3 3\"/><ellipse cx=\"24\" cy=\"24\" rx=\"15\" ry=\"6\"/><ellipse cx=\"24\" cy=\"24\" rx=\"6\" ry=\"15\"/><line x1=\"24\" y1=\"24\" x2=\"35\" y2=\"14\" stroke=\"#b45309\" stroke-width=\"1.8\"/><circle cx=\"24\" cy=\"24\" r=\"2.2\" fill=\"#1b2a36\"/><circle cx=\"35\" cy=\"14\" r=\"2\" fill=\"#b45309\"/></svg>";
+    let ico_horiz = "<svg viewBox=\"0 0 48 48\"><circle cx=\"24\" cy=\"24\" r=\"15\"/><circle cx=\"24\" cy=\"24\" r=\"9\" stroke-dasharray=\"3 2\"/><circle cx=\"24\" cy=\"24\" r=\"3\" fill=\"#1d4ed8\" stroke=\"#1d4ed8\"/><line x1=\"5\" y1=\"24\" x2=\"43\" y2=\"24\"/><line x1=\"24\" y1=\"5\" x2=\"24\" y2=\"43\"/></svg>";
+    let ico_p95 = "<svg viewBox=\"0 0 48 48\"><line x1=\"4\" y1=\"36\" x2=\"44\" y2=\"36\"/><path d=\"M6 36 C12 36, 15 10, 22 10 C29 10, 32 36, 42 36\" fill=\"rgba(29,78,216,0.12)\"/><line x1=\"34\" y1=\"10\" x2=\"34\" y2=\"36\" stroke=\"#b45309\" stroke-width=\"1.8\" stroke-dasharray=\"3 2\"/><text x=\"34\" y=\"8\" text-anchor=\"middle\" font-size=\"7\" fill=\"#b45309\" stroke=\"none\" font-family=\"Consolas,monospace\">95%</text></svg>";
+    let ico_max = "<svg viewBox=\"0 0 48 48\"><line x1=\"4\" y1=\"38\" x2=\"44\" y2=\"38\"/><polyline points=\"5,33 11,31 15,28 20,32 25,10 30,29 36,31 43,34\"/><line x1=\"4\" y1=\"10\" x2=\"44\" y2=\"10\" stroke=\"#9f1239\" stroke-dasharray=\"3 2\"/><circle cx=\"25\" cy=\"10\" r=\"2.4\" fill=\"#9f1239\" stroke=\"#9f1239\"/></svg>";
+    let ico_pdop = "<svg viewBox=\"0 0 48 48\"><polygon points=\"24,8 8,36 40,36\"/><line x1=\"24\" y1=\"8\" x2=\"24\" y2=\"27\" stroke-dasharray=\"2 2\"/><line x1=\"8\" y1=\"36\" x2=\"24\" y2=\"27\" stroke-dasharray=\"2 2\"/><line x1=\"40\" y1=\"36\" x2=\"24\" y2=\"27\" stroke-dasharray=\"2 2\"/><circle cx=\"24\" cy=\"8\" r=\"2.2\" fill=\"#1b2a36\"/><circle cx=\"8\" cy=\"36\" r=\"2.2\" fill=\"#1b2a36\"/><circle cx=\"40\" cy=\"36\" r=\"2.2\" fill=\"#1b2a36\"/><circle cx=\"24\" cy=\"27\" r=\"2.5\" fill=\"#1d4ed8\" stroke=\"#1d4ed8\"/></svg>";
+    let ico_vel = "<svg viewBox=\"0 0 48 48\"><path d=\"M9 32 A16 16 0 1 1 39 32\"/><line x1=\"24\" y1=\"30\" x2=\"34\" y2=\"17\" stroke=\"#15803d\" stroke-width=\"2\"/><circle cx=\"24\" cy=\"30\" r=\"2.6\" fill=\"#1b2a36\"/><line x1=\"11\" y1=\"37\" x2=\"37\" y2=\"37\" stroke-dasharray=\"3 2\"/></svg>";
+    let ico_solved = "<svg viewBox=\"0 0 48 48\"><rect x=\"8\" y=\"28\" width=\"5\" height=\"10\" fill=\"#15803d\" stroke=\"#15803d\"/><rect x=\"16\" y=\"22\" width=\"5\" height=\"16\" fill=\"#15803d\" stroke=\"#15803d\"/><rect x=\"24\" y=\"16\" width=\"5\" height=\"22\" fill=\"#15803d\" stroke=\"#15803d\"/><rect x=\"32\" y=\"10\" width=\"5\" height=\"28\" fill=\"#15803d\" stroke=\"#15803d\" opacity=\"0.35\"/><polyline points=\"30,14 34,18 42,8\" stroke=\"#15803d\" stroke-width=\"2.2\"/></svg>";
+
+    let fifth_card = match vel_rmse_3d_mps {
         Some(v) => format!(
-            "<div class=\"kpi\"><span class=\"k\">Vel 3D</span><span class=\"v\">{v:.5} m/s</span></div>"
+            "<div class=\"kpi\"><div class=\"kpi-ico\">{ico_vel}</div><div class=\"kpi-body\"><span class=\"k\">Vel 3D</span><span class=\"v\">{v:.5} m/s</span></div></div>"
         ),
         None => format!(
-            "<div class=\"kpi\"><span class=\"k\">PDOP</span><span class=\"v\">{:.2}</span></div>",
+            "<div class=\"kpi\"><div class=\"kpi-ico\">{ico_pdop}</div><div class=\"kpi-body\"><span class=\"k\">PDOP</span><span class=\"v\">{:.2}</span></div></div>",
             report.mean_pdop
         ),
     };
     format!(
-        "<div class=\"kpi\"><span class=\"k\">3D RMSE</span><span class=\"v\">{:.2} m</span></div>\
-         <div class=\"kpi\"><span class=\"k\">Horiz RMSE</span><span class=\"v\">{:.2} m</span></div>\
-         <div class=\"kpi\"><span class=\"k\">P95 3D</span><span class=\"v\">{:.2} m</span></div>\
-         <div class=\"kpi\"><span class=\"k\">Max 3D</span><span class=\"v\">{:.2} m</span></div>\
-         {vel_card}\
-         <div class=\"kpi\"><span class=\"k\">Solved</span><span class=\"v\">{}/{}</span></div>",
+        "<div class=\"kpi\"><div class=\"kpi-ico\">{ico_3d}</div><div class=\"kpi-body\"><span class=\"k\">3D RMSE</span><span class=\"v\">{:.2} m</span></div></div>\
+         <div class=\"kpi\"><div class=\"kpi-ico\">{ico_horiz}</div><div class=\"kpi-body\"><span class=\"k\">Horiz RMSE</span><span class=\"v\">{:.2} m</span></div></div>\
+         <div class=\"kpi\"><div class=\"kpi-ico\">{ico_p95}</div><div class=\"kpi-body\"><span class=\"k\">P95 3D</span><span class=\"v\">{:.2} m</span></div></div>\
+         <div class=\"kpi\"><div class=\"kpi-ico\">{ico_max}</div><div class=\"kpi-body\"><span class=\"k\">Max 3D</span><span class=\"v\">{:.2} m</span></div></div>\
+         {fifth_card}\
+         <div class=\"kpi\"><div class=\"kpi-ico\">{ico_solved}</div><div class=\"kpi-body\"><span class=\"k\">Solved</span><span class=\"v\">{}/{}</span></div></div>",
         report.rmse_3d_m,
         report.rmse_horizontal_m,
         report.p95_3d_m,
