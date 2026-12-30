@@ -378,6 +378,7 @@ fn invariant_solver_matrix_inversion_and_wls_roundtrips() {
         use_relativity: false,
         use_troposphere: false,
         use_ionosphere_free: false,
+        klobuchar: None,
         use_elevation_weights: true,
     };
 

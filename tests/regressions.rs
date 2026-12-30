@@ -33,8 +33,8 @@ use nordic_gnss::orbit::{
     OrbitError,
 };
 use nordic_gnss::rinex::{
-    parse_navigation_str, parse_observation_str, parse_rinex_float, ObservationEpoch, RinexError,
-    SatelliteObservation,
+    parse_klobuchar_str, parse_navigation_str, parse_observation_str, parse_rinex_float,
+    ObservationEpoch, RinexError, SatelliteObservation,
 };
 use nordic_gnss::solver::{
     invert_4x4, solve_epoch, solve_single_point_positioning,
@@ -1102,6 +1102,7 @@ fn regression_ionosphere_free_missing_l2_and_tgd_modes() {
         use_relativity: false,
         use_troposphere: false,
         use_ionosphere_free: false,
+        klobuchar: None,
         use_elevation_weights: false,
     };
     let l1_sol = solve_single_point_positioning_with_config(&sats, &l1_prs, &l1_cfg).unwrap();
@@ -1287,6 +1288,7 @@ fn regression_solver_invalid_config_nonfinite_state_and_depression_tropo() {
         use_relativity: false,
         use_troposphere: true,
         use_ionosphere_free: false,
+        klobuchar: None,
         use_elevation_weights: false,
     };
     let err = solve_single_point_positioning_with_config(&deep_sats, &deep_prs, &tropo_cfg)
@@ -1833,5 +1835,37 @@ fn regression_klobuchar_reference_and_boundaries() {
     assert!(matches!(
         klobuchar_delay_l1_m(oslo, look, f64::NAN, &ref_params),
         Err(IonosphereError::NonFiniteInput { .. })
+    ));
+}
+
+#[test]
+fn regression_parse_klobuchar_header() {
+    let valid = concat!(
+        "     3.04           N: GNSS NAV DATA    M: Mixed            RINEX VERSION / TYPE\n",
+        "GAL    1.1450D+02 -1.6406D-01 -4.4861D-03                   IONOSPHERIC CORR    \n",
+        "GPSA   1.3970D-08 -1.4901D-08 -5.9605D-08  1.1921D-07       IONOSPHERIC CORR    \n",
+        "GPSB   1.1878D+05 -2.4576D+05  0.0000D+00  8.5197D+05       IONOSPHERIC CORR    \n",
+        "                                                            END OF HEADER       \n",
+    );
+    let parsed = parse_klobuchar_str(valid).unwrap().unwrap();
+    assert!((parsed.alpha[0] - 1.3970e-8).abs() < 1e-18);
+    assert!((parsed.alpha[3] - 1.1921e-7).abs() < 1e-18);
+    assert!((parsed.beta[0] - 1.1878e5).abs() < 1e-6);
+    assert!((parsed.beta[3] - 8.5197e5).abs() < 1e-6);
+
+    let missing_gpsb = concat!(
+        "GPSA   1.3970D-08 -1.4901D-08 -5.9605D-08  1.1921D-07       IONOSPHERIC CORR    \n",
+        "                                                            END OF HEADER       \n",
+    );
+    assert!(parse_klobuchar_str(missing_gpsb).unwrap().is_none());
+
+    let corrupt = concat!(
+        "GPSA   NOT_A_NUM  -1.4901D-08 -5.9605D-08  1.1921D-07       IONOSPHERIC CORR    \n",
+        "GPSB   1.1878D+05 -2.4576D+05  0.0000D+00  8.5197D+05       IONOSPHERIC CORR    \n",
+        "                                                            END OF HEADER       \n",
+    );
+    assert!(matches!(
+        parse_klobuchar_str(corrupt),
+        Err(RinexError::ParseError { .. })
     ));
 }
