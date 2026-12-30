@@ -279,12 +279,9 @@ pub fn write_comparison_html_report(
   }}
   .grid {{
     display: grid;
-    grid-template-columns: 400px 1fr;
-    gap: 16px;
-    margin-bottom: 16px;
-  }}
-  @media (max-width: 900px) {{
-    .grid {{ grid-template-columns: 1fr; }}
+    grid-template-columns: 1fr;
+    gap: 18px;
+    margin-bottom: 18px;
   }}
   .card {{
     background: var(--sheet);
@@ -301,16 +298,17 @@ pub fn write_comparison_html_report(
     padding-bottom: 6px;
   }}
   .sky-wrap {{ position: relative; display: flex; justify-content: center; }}
+  .sky-wrap svg {{ width: min(100%, 520px); height: auto; display: block; }}
   .sat-node {{ cursor: pointer; }}
   .sat-node:hover circle {{ r: 2.3; }}
   .sat-lbl {{
     font-family: "Consolas", "Lucida Console", monospace;
-    font-size: 9.5px;
+    font-size: 11.5px;
     font-weight: 700;
     fill: var(--ink);
     paint-order: stroke;
     stroke: #f7f4ed;
-    stroke-width: 3px;
+    stroke-width: 3.2px;
     stroke-linejoin: round;
   }}
   #sat-tip {{
@@ -415,12 +413,13 @@ pub fn write_comparison_html_report(
   .enu-svg {{ width: 100%; height: auto; display: block; }}
   .legend {{
     display: flex;
-    gap: 14px;
-    font-size: 12px;
-    margin-top: 6px;
-    color: var(--muted);
+    gap: 20px;
+    font-size: 15px;
+    font-weight: 700;
+    margin-top: 10px;
+    color: var(--ink);
   }}
-  .sw {{ display: inline-block; width: 12px; height: 3px; vertical-align: middle; margin-right: 5px; }}
+  .sw {{ display: inline-block; width: 16px; height: 4px; vertical-align: middle; margin-right: 7px; border-radius: 2px; }}
   a {{ color: inherit; font-weight: 700; }}
 </style>
 </head>
@@ -473,18 +472,18 @@ pub fn write_comparison_html_report(
   <section class="grid">
     <div class="card">
       <div class="sky-wrap">
-        <svg viewBox="0 0 380 380" width="350" height="350" xmlns="http://www.w3.org/2000/svg">
+        <svg viewBox="0 0 380 380" width="520" height="520" xmlns="http://www.w3.org/2000/svg">
           <circle cx="190" cy="190" r="142" fill="#f7f4ed" stroke="#1b2a36" stroke-width="1.3"/>
           <circle cx="190" cy="190" r="95" fill="none" stroke="#c8bfa9" stroke-width="1" stroke-dasharray="4 4"/>
           <circle cx="190" cy="190" r="47" fill="none" stroke="#c8bfa9" stroke-width="1" stroke-dasharray="4 4"/>
           <line x1="48" y1="190" x2="332" y2="190" stroke="#cfc7b4" stroke-width="1"/>
           <line x1="190" y1="48" x2="190" y2="332" stroke="#cfc7b4" stroke-width="1"/>
-          <text x="190" y="36" text-anchor="middle" font-family="Palatino,Georgia,serif" font-size="13" font-weight="700" fill="#1b2a36">N</text>
-          <text x="346" y="194" text-anchor="middle" font-family="Palatino,Georgia,serif" font-size="13" font-weight="700" fill="#1b2a36">E</text>
-          <text x="190" y="352" text-anchor="middle" font-family="Palatino,Georgia,serif" font-size="13" font-weight="700" fill="#1b2a36">S</text>
-          <text x="34" y="194" text-anchor="middle" font-family="Palatino,Georgia,serif" font-size="13" font-weight="700" fill="#1b2a36">W</text>
-          <text x="195" y="146" font-family="Consolas,monospace" font-size="9" fill="#6b7280">60&deg;</text>
-          <text x="195" y="98" font-family="Consolas,monospace" font-size="9" fill="#6b7280">30&deg;</text>
+          <text x="190" y="34" text-anchor="middle" font-family="Palatino,Georgia,serif" font-size="15" font-weight="700" fill="#1b2a36">N</text>
+          <text x="348" y="195" text-anchor="middle" font-family="Palatino,Georgia,serif" font-size="15" font-weight="700" fill="#1b2a36">E</text>
+          <text x="190" y="355" text-anchor="middle" font-family="Palatino,Georgia,serif" font-size="15" font-weight="700" fill="#1b2a36">S</text>
+          <text x="32" y="195" text-anchor="middle" font-family="Palatino,Georgia,serif" font-size="15" font-weight="700" fill="#1b2a36">W</text>
+          <text x="196" y="146" font-family="Consolas,monospace" font-size="11" fill="#52616e">60&deg;</text>
+          <text x="196" y="98" font-family="Consolas,monospace" font-size="11" fill="#52616e">30&deg;</text>
           {sat_svg_nodes}
         </svg>
       </div>
@@ -844,12 +843,12 @@ pub fn build_enu_svg_from_series(times: &[f64], east: &[f64], north: &[f64], up:
         .max(1.0);
     let scale_max = (max_abs * 1.15).ceil();
 
-    let width = 660.0_f64;
-    let height = 300.0_f64;
-    let pad_l = 52.0_f64;
-    let pad_r = 18.0_f64;
-    let pad_t = 18.0_f64;
-    let pad_b = 34.0_f64;
+    let width = 960.0_f64;
+    let height = 360.0_f64;
+    let pad_l = 70.0_f64;
+    let pad_r = 22.0_f64;
+    let pad_t = 20.0_f64;
+    let pad_b = 42.0_f64;
     let plot_h = height - pad_t - pad_b;
     let mid_y = pad_t + plot_h * 0.5;
     let half_h = plot_h * 0.5;
@@ -879,12 +878,12 @@ pub fn build_enu_svg_from_series(times: &[f64], east: &[f64], north: &[f64], up:
         let _ = write!(
             x_ticks,
             "<line x1=\"{x:.1}\" y1=\"{pad_t}\" x2=\"{x:.1}\" y2=\"{}\" stroke=\"#e5dfd0\" stroke-width=\"1\"/>\
-             <line x1=\"{x:.1}\" y1=\"{}\" x2=\"{x:.1}\" y2=\"{}\" stroke=\"#1b2a36\" stroke-width=\"1\"/>\
-             <text x=\"{x:.1}\" y=\"{}\" text-anchor=\"middle\" font-family=\"Consolas,monospace\" font-size=\"10.5\" fill=\"#52616e\">{lbl}</text>",
+             <line x1=\"{x:.1}\" y1=\"{}\" x2=\"{x:.1}\" y2=\"{}\" stroke=\"#1b2a36\" stroke-width=\"1.2\"/>\
+             <text x=\"{x:.1}\" y=\"{}\" text-anchor=\"middle\" font-family=\"Consolas,monospace\" font-size=\"13\" fill=\"#52616e\">{lbl}</text>",
             pad_t + plot_h,
             pad_t + plot_h,
-            pad_t + plot_h + 5.0,
-            pad_t + plot_h + 18.0,
+            pad_t + plot_h + 6.0,
+            pad_t + plot_h + 23.0,
         );
     }
 
@@ -899,22 +898,22 @@ pub fn build_enu_svg_from_series(times: &[f64], east: &[f64], north: &[f64], up:
          <line x1=\"{pad_l}\" y1=\"{q_y_top:.1}\" x2=\"{}\" y2=\"{q_y_top:.1}\" stroke=\"#e5dfd0\" stroke-width=\"1\"/>\
          <line x1=\"{pad_l}\" y1=\"{q_y_bot:.1}\" x2=\"{}\" y2=\"{q_y_bot:.1}\" stroke=\"#e5dfd0\" stroke-width=\"1\"/>\
          <line x1=\"{pad_l}\" y1=\"{mid_y:.1}\" x2=\"{}\" y2=\"{mid_y:.1}\" stroke=\"#64748b\" stroke-width=\"1\" stroke-dasharray=\"4 4\"/>\
-         <text x=\"46\" y=\"{}\" text-anchor=\"end\" font-family=\"Consolas,monospace\" font-size=\"10.5\" fill=\"#52616e\">+{scale_max:.0} m</text>\
-         <text x=\"46\" y=\"{}\" text-anchor=\"end\" font-family=\"Consolas,monospace\" font-size=\"10.5\" fill=\"#52616e\">+{half_val:.1} m</text>\
-         <text x=\"46\" y=\"{}\" text-anchor=\"end\" font-family=\"Consolas,monospace\" font-size=\"10.5\" fill=\"#1b2a36\" font-weight=\"700\">0 m</text>\
-         <text x=\"46\" y=\"{}\" text-anchor=\"end\" font-family=\"Consolas,monospace\" font-size=\"10.5\" fill=\"#52616e\">-{half_val:.1} m</text>\
-         <text x=\"46\" y=\"{}\" text-anchor=\"end\" font-family=\"Consolas,monospace\" font-size=\"10.5\" fill=\"#52616e\">-{scale_max:.0} m</text>\
-         <polyline fill=\"none\" stroke=\"#15803d\" stroke-width=\"2\" stroke-linejoin=\"round\" stroke-linecap=\"round\" points=\"{}\"/>\
-         <polyline fill=\"none\" stroke=\"#1d4ed8\" stroke-width=\"2\" stroke-linejoin=\"round\" stroke-linecap=\"round\" points=\"{}\"/>\
-         <polyline fill=\"none\" stroke=\"#b45309\" stroke-width=\"2\" stroke-linejoin=\"round\" stroke-linecap=\"round\" points=\"{}\"/>\
+         <text x=\"62\" y=\"{}\" text-anchor=\"end\" font-family=\"Consolas,monospace\" font-size=\"13\" fill=\"#52616e\">+{scale_max:.0} m</text>\
+         <text x=\"62\" y=\"{}\" text-anchor=\"end\" font-family=\"Consolas,monospace\" font-size=\"13\" fill=\"#52616e\">+{half_val:.1} m</text>\
+         <text x=\"62\" y=\"{}\" text-anchor=\"end\" font-family=\"Consolas,monospace\" font-size=\"13\" fill=\"#1b2a36\" font-weight=\"700\">0 m</text>\
+         <text x=\"62\" y=\"{}\" text-anchor=\"end\" font-family=\"Consolas,monospace\" font-size=\"13\" fill=\"#52616e\">-{half_val:.1} m</text>\
+         <text x=\"62\" y=\"{}\" text-anchor=\"end\" font-family=\"Consolas,monospace\" font-size=\"13\" fill=\"#52616e\">-{scale_max:.0} m</text>\
+         <polyline fill=\"none\" stroke=\"#15803d\" stroke-width=\"2.2\" stroke-linejoin=\"round\" stroke-linecap=\"round\" points=\"{}\"/>\
+         <polyline fill=\"none\" stroke=\"#1d4ed8\" stroke-width=\"2.2\" stroke-linejoin=\"round\" stroke-linecap=\"round\" points=\"{}\"/>\
+         <polyline fill=\"none\" stroke=\"#b45309\" stroke-width=\"2.2\" stroke-linejoin=\"round\" stroke-linecap=\"round\" points=\"{}\"/>\
          </svg>",
         width - pad_r,
         width - pad_r,
         width - pad_r,
-        pad_t + 9.0,
-        q_y_top + 4.0,
-        mid_y + 4.0,
-        q_y_bot + 4.0,
+        pad_t + 11.0,
+        q_y_top + 4.5,
+        mid_y + 4.5,
+        q_y_bot + 4.5,
         pad_t + plot_h,
         make_line(&up_s),
         make_line(&north_s),
