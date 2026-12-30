@@ -14,7 +14,6 @@
     <text x="855" y="28" text-anchor="end">VEL 3D</text>
   </g>
 
-  <!-- Row 1: --v1 -->
   <rect x="1.5" y="46" width="5" height="58" fill="#ea580c"/>
   <g font-family="ui-monospace,SFMono-Regular,Menlo,Consolas,monospace" font-size="14">
     <circle cx="24" cy="75" r="4.5" fill="#ea580c"/>
@@ -31,7 +30,6 @@
 
   <line x1="16" y1="104" x2="864" y2="104" stroke="#e5e7eb" stroke-width="1"/>
 
-  <!-- Row 2: --v2 -->
   <rect x="1.5" y="105" width="5" height="58" fill="#0284c7"/>
   <g font-family="ui-monospace,SFMono-Regular,Menlo,Consolas,monospace" font-size="14">
     <circle cx="24" cy="134" r="4.5" fill="#0284c7"/>
@@ -48,7 +46,6 @@
 
   <line x1="16" y1="163" x2="864" y2="163" stroke="#e5e7eb" stroke-width="1"/>
 
-  <!-- Row 3: --v3 -->
   <rect x="1.5" y="164" width="5" height="60" fill="#059669"/>
   <g font-family="ui-monospace,SFMono-Regular,Menlo,Consolas,monospace" font-size="14">
     <circle cx="24" cy="193" r="4.5" fill="#059669"/>
