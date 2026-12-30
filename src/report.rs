@@ -228,37 +228,91 @@ pub fn write_comparison_html_report(
     font-family: "Consolas", "Lucida Console", monospace;
   }}
   .mode-bar {{
-    display: flex;
-    gap: 8px;
+    display: inline-flex;
+    gap: 10px;
     align-items: center;
+    padding: 6px;
+    background: #e8e1d2;
+    border: 1.5px solid #bfb6a2;
+    border-radius: 6px;
+    box-shadow: inset 0 1px 3px rgba(27, 42, 54, 0.12);
   }}
   .mode-btn {{
     appearance: none;
-    border: 1.5px solid var(--rule);
-    background: var(--sheet);
+    position: relative;
+    display: inline-flex;
+    align-items: center;
+    gap: 8px;
+    border: 2px solid var(--ink);
+    background: #fcfaf5;
     color: var(--ink);
-    padding: 8px 16px;
-    border-radius: 4px;
+    padding: 11px 24px;
+    border-radius: 5px;
     font-family: "Consolas", "Lucida Console", monospace;
-    font-size: 13px;
+    font-size: 16px;
     font-weight: 700;
+    letter-spacing: 0.08em;
     cursor: pointer;
-    transition: all 0.15s ease;
+    box-shadow: 3px 3px 0 rgba(27, 42, 54, 0.22);
+    transition: transform 0.12s ease, box-shadow 0.12s ease, background 0.15s ease, border-color 0.15s ease;
   }}
-  .mode-btn:hover {{ border-color: var(--ink); }}
-  .mode-btn.active[data-mode="v1"] {{ background: var(--v1); border-color: var(--v1); color: #fff; }}
-  .mode-btn.active[data-mode="v2"] {{ background: var(--v2); border-color: var(--v2); color: #fff; }}
-  .mode-btn.active[data-mode="v3"] {{ background: var(--v3); border-color: var(--v3); color: #fff; }}
+  .mode-btn::before {{
+    content: "";
+    width: 10px;
+    height: 10px;
+    border-radius: 50%;
+    flex-shrink: 0;
+  }}
+  .mode-btn[data-mode="v1"]::before {{ background: var(--v1); }}
+  .mode-btn[data-mode="v2"]::before {{ background: var(--v2); }}
+  .mode-btn[data-mode="v3"]::before {{ background: var(--v3); }}
+  .mode-btn:hover:not(.active):not(:disabled) {{
+    transform: translate(-1px, -1px);
+    box-shadow: 4px 4px 0 rgba(27, 42, 54, 0.28);
+    background: #fff;
+  }}
+  .mode-btn.active {{
+    color: #fff;
+    border-color: var(--ink);
+    transform: translate(1px, 1px);
+    box-shadow: 1px 1px 0 rgba(27, 42, 54, 0.35);
+  }}
+  .mode-btn.active::before {{ background: #fff; }}
+  .mode-btn.active[data-mode="v1"] {{ background: var(--v1); }}
+  .mode-btn.active[data-mode="v2"] {{ background: var(--v2); }}
+  .mode-btn.active[data-mode="v3"] {{ background: var(--v3); }}
   .mode-note {{
-    margin: 12px 0 20px;
-    padding: 10px 14px;
-    background: var(--sheet);
-    border-left: 4px solid var(--accent);
-    border-top: 1px solid var(--rule);
-    border-right: 1px solid var(--rule);
-    border-bottom: 1px solid var(--rule);
-    font-size: 13.5px;
+    margin: 16px 0 22px;
+    padding: 16px 20px;
+    display: flex;
+    align-items: center;
+    gap: 16px;
+    background: color-mix(in srgb, var(--accent) 9%, #fcfaf5);
+    border: 1.5px solid color-mix(in srgb, var(--accent) 35%, var(--rule));
+    border-left: 7px solid var(--accent);
+    border-radius: 5px;
+    box-shadow: 4px 4px 0 rgba(27, 42, 54, 0.08);
+    font-family: "Palatino Linotype", "Book Antiqua", Palatino, Georgia, serif;
+    font-size: 18px;
+    font-weight: 600;
+    line-height: 1.4;
     color: var(--ink);
+    transition: background 0.18s ease, border-color 0.18s ease;
+  }}
+  .mode-pill {{
+    flex: 0 0 auto;
+    padding: 4px 11px;
+    border-radius: 4px;
+    background: var(--accent);
+    color: #fff;
+    font-family: "Consolas", "Lucida Console", monospace;
+    font-size: 14px;
+    font-weight: 700;
+    letter-spacing: 0.08em;
+    box-shadow: 2px 2px 0 rgba(27, 42, 54, 0.18);
+  }}
+  @media (max-width: 600px) {{
+    .mode-note {{ font-size: 16px; padding: 13px 15px; flex-direction: column; align-items: flex-start; gap: 10px; }}
   }}
   .kpis {{
     display: grid;
@@ -528,7 +582,7 @@ pub fn write_comparison_html_report(
     </div>
   </header>
 
-  <div class="mode-note" id="mode-note"></div>
+  <div class="mode-note" id="mode-note"><span class="mode-pill" id="mode-pill"></span><span id="mode-text"></span></div>
   <section class="kpis" id="kpi-strip">{kpi_html}</section>
 
   <section class="grid">
@@ -619,7 +673,8 @@ pub fn write_comparison_html_report(
 
   let activeMode = "{active_mode}";
   const btns = document.querySelectorAll(".mode-btn");
-  const note = document.getElementById("mode-note");
+  const notePill = document.getElementById("mode-pill");
+  const noteText = document.getElementById("mode-text");
 
   const kpiStrip = document.getElementById("kpi-strip");
   const enuPlot = document.getElementById("enu-plot");
@@ -628,7 +683,8 @@ pub fn write_comparison_html_report(
     activeMode = m;
     document.documentElement.style.setProperty("--accent", MODE_INFO[m].color);
     btns.forEach(b => b.classList.toggle("active", b.dataset.mode === m));
-    note.textContent = MODE_INFO[m].text;
+    notePill.textContent = m.toUpperCase();
+    noteText.textContent = MODE_INFO[m].text;
     const kpiTpl = document.getElementById("kpi-" + m);
     const enuTpl = document.getElementById("enu-" + m);
     if (kpiTpl) kpiStrip.innerHTML = kpiTpl.innerHTML;
