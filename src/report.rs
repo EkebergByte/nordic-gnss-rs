@@ -353,17 +353,6 @@ pub fn write_comparison_html_report(
   .sky-col {{ display: flex; flex-direction: column; align-items: center; }}
   .sky-wrap {{ position: relative; display: flex; justify-content: center; width: 100%; }}
   .sky-wrap svg {{ width: min(100%, 460px); height: auto; display: block; }}
-  .sky-legend {{
-    display: flex;
-    flex-wrap: wrap;
-    justify-content: center;
-    gap: 14px;
-    margin-top: 8px;
-    font-family: "Consolas", "Lucida Console", monospace;
-    font-size: 11.5px;
-    color: var(--muted);
-  }}
-  .sky-legend i {{ display: inline-block; width: 9px; height: 9px; border-radius: 50%; margin-right: 5px; vertical-align: middle; }}
   .sat-node {{ cursor: pointer; transition: opacity 0.15s ease; }}
   .sat-node.dim {{ opacity: 0.3; }}
   .sat-node.hl circle {{ r: 2.5; }}
@@ -584,12 +573,6 @@ pub fn write_comparison_html_report(
               <circle cx="190" cy="190" r="3.4" fill="#1b2a36"/>
               {sat_svg_nodes}
             </svg>
-          </div>
-          <div class="sky-legend">
-            <span><i style="background:#15803d"></i>&lt; 1.5 m</span>
-            <span><i style="background:#b45309"></i>1.5–4 m</span>
-            <span><i style="background:#9f1239"></i>&ge; 4 m</span>
-            <span><i style="background:rgba(27,42,54,0.2)"></i>mask &lt; 10&deg;</span>
           </div>
         </div>
         <div class="sky-table-wrap">
