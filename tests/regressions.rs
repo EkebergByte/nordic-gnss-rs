@@ -1832,10 +1832,34 @@ fn regression_klobuchar_reference_and_boundaries() {
         klobuchar_delay_l1_m(oslo, AzEl::new(0.0, FRAC_PI_2 + 0.01), 0.0, &ref_params),
         Err(IonosphereError::ElevationOutOfRange { .. })
     ));
+    let nan_tow_err = klobuchar_delay_l1_m(oslo, look, f64::NAN, &ref_params).unwrap_err();
+    assert!(matches!(nan_tow_err, IonosphereError::NonFiniteInput { .. }));
     assert!(matches!(
-        klobuchar_delay_l1_m(oslo, look, f64::NAN, &ref_params),
+        klobuchar_delay_l1_m(Geodetic::new(f64::NAN, oslo.lon_rad, 0.0), look, 0.0, &ref_params),
         Err(IonosphereError::NonFiniteInput { .. })
     ));
+    assert!(matches!(
+        klobuchar_delay_l1_m(Geodetic::new(oslo.lat_rad, f64::NAN, 0.0), look, 0.0, &ref_params),
+        Err(IonosphereError::NonFiniteInput { .. })
+    ));
+    assert!(matches!(
+        klobuchar_delay_l1_m(oslo, AzEl::new(f64::NAN, look.el_rad), 0.0, &ref_params),
+        Err(IonosphereError::NonFiniteInput { .. })
+    ));
+    assert!(matches!(
+        klobuchar_delay_l1_m(oslo, AzEl::new(look.az_rad, f64::NAN), 0.0, &ref_params),
+        Err(IonosphereError::NonFiniteInput { .. })
+    ));
+
+    let err_msgs = [
+        nan_tow_err.to_string(),
+        IonosphereError::InvalidParameters.to_string(),
+        IonosphereError::LatitudeOutOfRange { lat_deg: 95.0 }.to_string(),
+        IonosphereError::ElevationOutOfRange { elevation_deg: -1.0 }.to_string(),
+    ];
+    for msg in err_msgs {
+        assert!(msg.starts_with("[ionosphere"), "unexpected Display output: {msg}");
+    }
 }
 
 #[test]
