@@ -4,15 +4,18 @@ use std::error::Error;
 use std::fmt;
 
 use crate::constants::{
-    DEFAULT_ELEVATION_MASK_DEG, MAX_ACCEPTABLE_PDOP, MIN_SATELLITES_SPP, SPEED_OF_LIGHT,
-    SPP_CONVERGENCE_M, SPP_MAX_ITER, SURFACE_RADIUS_THRESHOLD_M,
+    CN0_MAX_DBHZ, CN0_MIN_DBHZ, DEFAULT_ELEVATION_MASK_DEG, MAX_ACCEPTABLE_PDOP,
+    MIN_SATELLITES_SPP, SPEED_OF_LIGHT, SPP_CONVERGENCE_M, SPP_MAX_ITER,
+    SURFACE_RADIUS_THRESHOLD_M,
 };
 use crate::coords::{compute_az_el, ecef_to_geodetic};
 use crate::corrections::{apply_sagnac_rotation, ionosphere_free_pseudorange};
 use crate::ionosphere::{klobuchar_delay_l1_m, KlobucharParams};
 use crate::orbit::{compute_satellite_state, select_ephemeris, GpsEphemeris};
 use crate::rinex::ObservationEpoch;
-use crate::troposphere::{elevation_weight, saastamoinen_delay};
+use crate::troposphere::{
+    cn0_weight, combined_variance_m2, elevation_weight, passes_cn0_mask, saastamoinen_delay,
+};
 use crate::types::{EpochSolution, SatelliteState, Vec3};
 
 /// Pivot magnitude threshold below which `H^T W H` or `H^T H` is treated as singular.
@@ -82,6 +85,10 @@ pub struct SolverConfig {
     pub klobuchar: Option<KlobucharParams>,
     /// Enable elevation-dependent WLS weights `w_i = sin^2(el_i)`.
     pub use_elevation_weights: bool,
+    /// Optional minimum C/N0 threshold [dB-Hz] applied when `S1C` is present.
+    pub min_cn0_dbhz: Option<f64>,
+    /// Enable SIGMA-epsilon C/N0 WLS weighting when `S1C` is present.
+    pub use_cn0_weights: bool,
 }
 
 impl SolverConfig {
@@ -96,6 +103,8 @@ impl SolverConfig {
             use_ionosphere_free: false,
             klobuchar: None,
             use_elevation_weights: false,
+            min_cn0_dbhz: None,
+            use_cn0_weights: false,
         }
     }
 
@@ -110,6 +119,8 @@ impl SolverConfig {
             use_ionosphere_free: true,
             klobuchar: None,
             use_elevation_weights: true,
+            min_cn0_dbhz: None,
+            use_cn0_weights: false,
         }
     }
 }
@@ -245,12 +256,13 @@ pub fn solve_single_point_positioning_with_config(
     pseudoranges_m: &[f64],
     config: &SolverConfig,
 ) -> Result<EpochSolution, SolverError> {
-    solve_spp_internal(satellites, pseudoranges_m, config, None)
+    solve_spp_internal(satellites, pseudoranges_m, None, config, None)
 }
 
 fn solve_spp_internal(
     satellites: &[SatelliteState],
     pseudoranges_m: &[f64],
+    cn0_dbhz: Option<&[Option<f64>]>,
     config: &SolverConfig,
     gps_tow_s: Option<f64>,
 ) -> Result<EpochSolution, SolverError> {
@@ -258,6 +270,13 @@ fn solve_spp_internal(
         return Err(SolverError::InvalidInput {
             reason: "satellites and pseudoranges_m slices must have equal length",
         });
+    }
+    if let Some(cn0_slice) = cn0_dbhz {
+        if cn0_slice.len() != satellites.len() {
+            return Err(SolverError::InvalidInput {
+                reason: "cn0_dbhz slice length must match satellites slice",
+            });
+        }
     }
     if satellites.len() < MIN_SATELLITES_SPP {
         return Err(SolverError::InsufficientSatellites {
@@ -307,7 +326,7 @@ fn solve_spp_internal(
             None
         };
 
-        for (sat, &pr) in satellites.iter().zip(pseudoranges_m.iter()) {
+        for (idx, (sat, &pr)) in satellites.iter().zip(pseudoranges_m.iter()).enumerate() {
             let sat_pos = if config.use_sagnac {
                 let approx_range = sat.pos_ecef.distance(receiver_pos);
                 let travel_time_s = approx_range / SPEED_OF_LIGHT;
@@ -376,8 +395,22 @@ fn solve_spp_internal(
                 _ => 0.0,
             };
 
-            let weight = match (config.use_elevation_weights, elevation_rad) {
-                (true, Some(el)) => elevation_weight(el).map_err(|_| SolverError::InvalidInput {
+            let obs_cn0 = cn0_dbhz.and_then(|slice| slice[idx]);
+            let weight = match (config.use_elevation_weights, elevation_rad, config.use_cn0_weights, obs_cn0) {
+                (true, Some(el), true, Some(cn0)) => {
+                    let var_m2 = combined_variance_m2(el, cn0).map_err(|_| {
+                        SolverError::InvalidInput {
+                            reason: "combined elevation/C/N0 variance failed",
+                        }
+                    })?;
+                    1.0 / var_m2
+                }
+                (false, _, true, Some(cn0)) => {
+                    cn0_weight(cn0).map_err(|_| SolverError::InvalidInput {
+                        reason: "C/N0 weight failed on observation",
+                    })?
+                }
+                (true, Some(el), _, _) => elevation_weight(el).map_err(|_| SolverError::InvalidInput {
                     reason: "elevation weight failed on satellite elevation",
                 })?,
                 _ => 1.0,
@@ -428,7 +461,7 @@ fn solve_spp_internal(
 
         if last_step_m < SPP_CONVERGENCE_M {
             // Pure geometric Q_ECEF = (H^T H)^(-1) for DOP (unweighted by definition).
-            let q_ecef = if config.use_elevation_weights {
+            let q_ecef = if config.use_elevation_weights || config.use_cn0_weights {
                 invert_4x4(normal_geom)?
             } else {
                 q_wls
@@ -558,11 +591,25 @@ pub fn solve_epoch(
             reason: "config.elevation_mask_deg must be finite and in [0, 90) degrees",
         });
     }
+    if let Some(mask_dbhz) = config.min_cn0_dbhz {
+        if !mask_dbhz.is_finite() || !(CN0_MIN_DBHZ..=CN0_MAX_DBHZ).contains(&mask_dbhz) {
+            return Err(SolverError::InvalidInput {
+                reason: "config.min_cn0_dbhz must be finite and in [0, 65] dB-Hz",
+            });
+        }
+    }
 
     let mut all_satellites = Vec::with_capacity(epoch.observations.len());
     let mut all_pseudoranges = Vec::with_capacity(epoch.observations.len());
+    let mut all_cn0 = Vec::with_capacity(epoch.observations.len());
 
     for obs in &epoch.observations {
+        if let (Some(mask_dbhz), Some(cn0)) = (config.min_cn0_dbhz, obs.snr_s1c_dbhz) {
+            match passes_cn0_mask(cn0, mask_dbhz) {
+                Ok(true) => {}
+                Ok(false) | Err(_) => continue,
+            }
+        }
         let Some(eph) = select_ephemeris(ephemerides, obs.prn, epoch.time) else {
             continue;
         };
@@ -582,6 +629,7 @@ pub fn solve_epoch(
         if let Ok(sat_state) = compute_satellite_state(eph, epoch.time, effective_pr_m) {
             all_satellites.push(sat_state);
             all_pseudoranges.push(effective_pr_m);
+            all_cn0.push(obs.snr_s1c_dbhz);
         }
     }
 
@@ -594,7 +642,13 @@ pub fn solve_epoch(
 
     let tow_s = Some(epoch.time.tow());
     if config.elevation_mask_deg == 0.0 {
-        return solve_spp_internal(&all_satellites, &all_pseudoranges, config, tow_s);
+        return solve_spp_internal(
+            &all_satellites,
+            &all_pseudoranges,
+            Some(&all_cn0),
+            config,
+            tow_s,
+        );
     }
 
     // If starting from Earth center (0, 0, 0), run an unmasked first pass so we have
@@ -602,17 +656,30 @@ pub fn solve_epoch(
     let approx_pos = if config.initial_position_ecef.norm() > SURFACE_RADIUS_THRESHOLD_M {
         config.initial_position_ecef
     } else {
-        solve_spp_internal(&all_satellites, &all_pseudoranges, config, tow_s)?.pos_ecef
+        solve_spp_internal(
+            &all_satellites,
+            &all_pseudoranges,
+            Some(&all_cn0),
+            config,
+            tow_s,
+        )?
+        .pos_ecef
     };
 
     let mut filtered_satellites = Vec::with_capacity(all_satellites.len());
     let mut filtered_pseudoranges = Vec::with_capacity(all_pseudoranges.len());
+    let mut filtered_cn0 = Vec::with_capacity(all_cn0.len());
 
-    for (sat, pr) in all_satellites.into_iter().zip(all_pseudoranges.into_iter()) {
+    for ((sat, pr), cn0) in all_satellites
+        .into_iter()
+        .zip(all_pseudoranges.into_iter())
+        .zip(all_cn0.into_iter())
+    {
         if let Ok(look) = compute_az_el(approx_pos, sat.pos_ecef) {
             if look.el_deg() >= config.elevation_mask_deg {
                 filtered_satellites.push(sat);
                 filtered_pseudoranges.push(pr);
+                filtered_cn0.push(cn0);
             }
         }
     }
@@ -631,6 +698,7 @@ pub fn solve_epoch(
     solve_spp_internal(
         &filtered_satellites,
         &filtered_pseudoranges,
+        Some(&filtered_cn0),
         &final_config,
         tow_s,
     )

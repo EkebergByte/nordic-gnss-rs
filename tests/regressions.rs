@@ -1105,6 +1105,8 @@ fn regression_ionosphere_free_missing_l2_and_tgd_modes() {
         use_ionosphere_free: false,
         klobuchar: None,
         use_elevation_weights: false,
+        min_cn0_dbhz: None,
+        use_cn0_weights: false,
     };
     let l1_sol = solve_single_point_positioning_with_config(&sats, &l1_prs, &l1_cfg).unwrap();
     assert!(l1_sol.pos_ecef.distance(oslo_ecef) < 1e-4);
@@ -1291,6 +1293,8 @@ fn regression_solver_invalid_config_nonfinite_state_and_depression_tropo() {
         use_ionosphere_free: false,
         klobuchar: None,
         use_elevation_weights: false,
+        min_cn0_dbhz: None,
+        use_cn0_weights: false,
     };
     let err = solve_single_point_positioning_with_config(&deep_sats, &deep_prs, &tropo_cfg)
         .unwrap_err();
@@ -1961,4 +1965,145 @@ fn regression_cn0_variance_weight_and_mask_boundaries() {
 
     let msg = TroposphereError::Cn0OutOfRange { cn0_dbhz: 99.0 }.to_string();
     assert!(msg.starts_with("[troposphere]"), "unexpected Display output: {msg}");
+}
+
+#[test]
+fn regression_solver_and_ekf_cn0_mask_weighting_and_fallback() {
+    let oslo_geo = Geodetic::from_degrees(59.9139, 10.7522, 50.0);
+    let oslo_ecef = geodetic_to_ecef(oslo_geo).unwrap();
+    let t0 = GpsTime::from_parts(2450, 10_000, 0.0).unwrap();
+    let ephemerides = synthetic_ephemeris_constellation(t0);
+
+    // Build clean observations with strong S1C, then corrupt one satellite with weak S1C + 500 m multipath.
+    let mut base_obs = Vec::new();
+    for eph in &ephemerides {
+        let mut pr = 22_000_000.0;
+        for _ in 0..3 {
+            let Ok(st) = compute_satellite_state(eph, t0, pr) else {
+                continue;
+            };
+            pr = st.pos_ecef.distance(oslo_ecef) - SPEED_OF_LIGHT * (st.clock_bias_s - st.tgd_s);
+        }
+        let Ok(sat) = compute_satellite_state(eph, t0, pr) else {
+            continue;
+        };
+        let look = compute_az_el(oslo_ecef, sat.pos_ecef).unwrap();
+        if look.el_deg() < 15.0 {
+            continue;
+        }
+        base_obs.push(SatelliteObservation {
+            prn: eph.prn,
+            pseudorange_c1c_m: pr,
+            pseudorange_l2_m: None,
+            doppler_d1c_hz: None,
+            snr_s1c_dbhz: Some(44.0),
+        });
+    }
+    assert!(base_obs.len() >= 6);
+
+    // Invalid min_cn0_dbhz must fail explicitly in both Solver and EKF.
+    let empty_epoch = ObservationEpoch {
+        time: t0,
+        epoch_flag: 0,
+        observations: vec![],
+    };
+    for bad in [-1.0, 66.0, f64::NAN, f64::INFINITY] {
+        let bad_spp = SolverConfig {
+            min_cn0_dbhz: Some(bad),
+            ..SolverConfig::phase1_bare()
+        };
+        assert!(matches!(
+            solve_epoch(&empty_epoch, &ephemerides, &bad_spp),
+            Err(SolverError::InvalidInput { .. })
+        ));
+        let bad_ekf = EkfConfig {
+            min_cn0_dbhz: Some(bad),
+            ..EkfConfig::static_receiver()
+        };
+        assert!(matches!(
+            bad_ekf.validate(),
+            Err(EkfError::InvalidConfig { .. })
+        ));
+    }
+
+    // Corrupt first visible satellite with 500 m multipath and weak 14 dB-Hz C/N0.
+    let mut noisy_obs = base_obs.clone();
+    noisy_obs[0].pseudorange_c1c_m += 500.0;
+    noisy_obs[0].snr_s1c_dbhz = Some(14.0);
+    let noisy_epoch = ObservationEpoch {
+        time: t0,
+        epoch_flag: 0,
+        observations: noisy_obs.clone(),
+    };
+
+    let bare_cfg = SolverConfig {
+        initial_position_ecef: oslo_ecef,
+        ..SolverConfig::phase1_bare()
+    };
+    let sol_bare = solve_epoch(&noisy_epoch, &ephemerides, &bare_cfg).unwrap();
+    let err_bare_m = sol_bare.pos_ecef.distance(oslo_ecef);
+
+    let weighted_cfg = SolverConfig {
+        initial_position_ecef: oslo_ecef,
+        use_cn0_weights: true,
+        ..SolverConfig::phase1_bare()
+    };
+    let sol_weighted = solve_epoch(&noisy_epoch, &ephemerides, &weighted_cfg).unwrap();
+    let err_weighted_m = sol_weighted.pos_ecef.distance(oslo_ecef);
+    assert!(
+        err_weighted_m < err_bare_m * 0.25,
+        "C/N0 weighting did not suppress weak outlier: bare={err_bare_m:.2} m, weighted={err_weighted_m:.2} m"
+    );
+    assert_eq!(sol_weighted.satellites_used, base_obs.len());
+
+    let masked_cfg = SolverConfig {
+        initial_position_ecef: oslo_ecef,
+        min_cn0_dbhz: Some(20.0),
+        use_cn0_weights: true,
+        ..SolverConfig::phase1_bare()
+    };
+    let sol_masked = solve_epoch(&noisy_epoch, &ephemerides, &masked_cfg).unwrap();
+    let err_masked_m = sol_masked.pos_ecef.distance(oslo_ecef);
+    assert_eq!(sol_masked.satellites_used, base_obs.len() - 1);
+    assert!(
+        err_masked_m < 1e-3,
+        "C/N0 mask failed to exclude weak outlier: err={err_masked_m:.4} m"
+    );
+
+    // EKF: verify boundary filtering, NaN S1C rejection, and explicit missing-S1C fallback count.
+    let mut mixed_obs = base_obs.clone();
+    mixed_obs[0].snr_s1c_dbhz = Some(19.99);
+    mixed_obs[1].snr_s1c_dbhz = Some(20.0);
+    mixed_obs[2].snr_s1c_dbhz = Some(f64::NAN);
+    mixed_obs[3].snr_s1c_dbhz = None;
+    let mixed_epoch = ObservationEpoch {
+        time: t0.add_seconds(1.0).unwrap(),
+        epoch_flag: 0,
+        observations: mixed_obs,
+    };
+
+    let ekf_cfg = EkfConfig {
+        use_sagnac: false,
+        use_relativity: false,
+        use_troposphere: false,
+        use_ionosphere_free: false,
+        min_cn0_dbhz: Some(20.0),
+        use_cn0_weights: true,
+        ..EkfConfig::static_receiver()
+    };
+    let mut ekf = Ekf::new(oslo_ecef, Vec3::zero(), 0.0, 0.0, t0, ekf_cfg).unwrap();
+    let out = ekf.step(&mixed_epoch, &ephemerides).unwrap();
+    assert_eq!(out.pseudoranges_used, base_obs.len() - 2);
+    assert_eq!(out.rejected_observations, 2);
+    assert_eq!(out.cn0_fallback_count, 1);
+
+    // Also verify missing-S1C fallback is counted when only min_cn0_dbhz is enabled.
+    let ekf_mask_only_cfg = EkfConfig {
+        use_cn0_weights: false,
+        ..ekf_cfg
+    };
+    let mut ekf_mask_only =
+        Ekf::new(oslo_ecef, Vec3::zero(), 0.0, 0.0, t0, ekf_mask_only_cfg).unwrap();
+    let out_mask_only = ekf_mask_only.step(&mixed_epoch, &ephemerides).unwrap();
+    assert_eq!(out_mask_only.cn0_fallback_count, 1);
 }

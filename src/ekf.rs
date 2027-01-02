@@ -14,8 +14,8 @@ use std::error::Error;
 use std::fmt;
 
 use crate::constants::{
-    DEFAULT_ELEVATION_MASK_DEG, GPS_L1_WAVELENGTH_M, OMEGA_EARTH, SPEED_OF_LIGHT,
-    SURFACE_RADIUS_THRESHOLD_M,
+    CN0_MAX_DBHZ, CN0_MIN_DBHZ, DEFAULT_ELEVATION_MASK_DEG, GPS_L1_WAVELENGTH_M, OMEGA_EARTH,
+    SPEED_OF_LIGHT, SURFACE_RADIUS_THRESHOLD_M,
 };
 use crate::coords::{compute_az_el, ecef_to_geodetic};
 use crate::corrections::{apply_sagnac_rotation, ionosphere_free_pseudorange};
@@ -24,7 +24,9 @@ use crate::ionosphere::{klobuchar_delay_l1_m, KlobucharParams};
 use crate::orbit::{compute_satellite_state, select_ephemeris, GpsEphemeris};
 use crate::rinex::ObservationEpoch;
 use crate::time::GpsTime;
-use crate::troposphere::{elevation_weight, saastamoinen_delay};
+use crate::troposphere::{
+    cn0_variance_m2, elevation_weight, passes_cn0_mask, saastamoinen_delay,
+};
 use crate::types::{AzEl, EpochSolution, Vec3};
 
 pub const EKF_STATE_DIM: usize = 8;
@@ -90,6 +92,10 @@ pub struct EkfConfig {
     pub use_doppler: bool,
     /// Enable elevation-dependent measurement variance scaling `1 / sin^2(el)`.
     pub use_elevation_weights: bool,
+    /// Optional minimum C/N0 threshold [dB-Hz] applied when `S1C` is present.
+    pub min_cn0_dbhz: Option<f64>,
+    /// Enable SIGMA-epsilon C/N0 pseudorange variance term when `S1C` is present.
+    pub use_cn0_weights: bool,
     /// Continuous white-noise acceleration PSD per ECEF axis [m^2/s^3].
     pub accel_psd_m2_per_s3: f64,
     /// Receiver clock bias random-walk PSD [m^2/s].
@@ -122,6 +128,8 @@ impl EkfConfig {
             klobuchar: None,
             use_doppler: true,
             use_elevation_weights: true,
+            min_cn0_dbhz: None,
+            use_cn0_weights: false,
             accel_psd_m2_per_s3: 0.0,
             clock_bias_psd_m2_per_s: 0.05,
             clock_drift_psd_m2_per_s3: 0.01,
@@ -145,6 +153,8 @@ impl EkfConfig {
             klobuchar: None,
             use_doppler: true,
             use_elevation_weights: true,
+            min_cn0_dbhz: None,
+            use_cn0_weights: false,
             accel_psd_m2_per_s3: 0.25,
             clock_bias_psd_m2_per_s: 0.05,
             clock_drift_psd_m2_per_s3: 0.01,
@@ -168,6 +178,13 @@ impl EkfConfig {
             params.validate().map_err(|_| EkfError::InvalidConfig {
                 reason: "klobuchar alpha/beta coefficients must be finite",
             })?;
+        }
+        if let Some(mask_dbhz) = self.min_cn0_dbhz {
+            if !mask_dbhz.is_finite() || !(CN0_MIN_DBHZ..=CN0_MAX_DBHZ).contains(&mask_dbhz) {
+                return Err(EkfError::InvalidConfig {
+                    reason: "min_cn0_dbhz must be finite and in [0, 65] dB-Hz",
+                });
+            }
         }
         let non_negative = [
             (self.accel_psd_m2_per_s3, "accel_psd_m2_per_s3 must be finite and >= 0"),
@@ -226,6 +243,7 @@ pub struct EkfEpochOutput {
     pub pseudoranges_used: usize,
     pub dopplers_used: usize,
     pub rejected_observations: usize,
+    pub cn0_fallback_count: usize,
     pub pr_residuals_m: Vec<f64>,
     pub doppler_residuals_mps: Vec<f64>,
 }
@@ -552,10 +570,20 @@ impl Ekf {
         let mut pseudoranges_used = 0usize;
         let mut dopplers_used = 0usize;
         let mut rejected_observations = 0usize;
+        let mut cn0_fallback_count = 0usize;
         let mut pr_residuals_m = Vec::with_capacity(epoch.observations.len());
         let mut doppler_residuals_mps = Vec::with_capacity(epoch.observations.len());
 
         for obs in &epoch.observations {
+            if let (Some(mask_dbhz), Some(cn0)) = (candidate.config.min_cn0_dbhz, obs.snr_s1c_dbhz) {
+                match passes_cn0_mask(cn0, mask_dbhz) {
+                    Ok(true) => {}
+                    Ok(false) | Err(_) => {
+                        rejected_observations += 1;
+                        continue;
+                    }
+                }
+            }
             let Some(eph) = select_ephemeris(ephemerides, obs.prn, epoch.time) else {
                 rejected_observations += 1;
                 continue;
@@ -682,7 +710,26 @@ impl Ekf {
             let pred_pr = rho + candidate.state[6] - SPEED_OF_LIGHT * sat_clock_s + tropo_m + iono_m;
             let pr_innov = meas_pr_m - pred_pr;
             let h_pr = [-ux, -uy, -uz, 0.0, 0.0, 0.0, 1.0, 0.0];
-            let r_pr = pr_var_base / weight;
+            let r_pr = if candidate.config.use_cn0_weights {
+                match obs.snr_s1c_dbhz {
+                    Some(cn0) => match cn0_variance_m2(cn0) {
+                        Ok(cn0_var_m2) => pr_var_base / weight + cn0_var_m2,
+                        Err(_) => {
+                            rejected_observations += 1;
+                            continue;
+                        }
+                    },
+                    None => {
+                        cn0_fallback_count += 1;
+                        pr_var_base / weight
+                    }
+                }
+            } else {
+                if candidate.config.min_cn0_dbhz.is_some() && obs.snr_s1c_dbhz.is_none() {
+                    cn0_fallback_count += 1;
+                }
+                pr_var_base / weight
+            };
             candidate.update_scalar(h_pr, pr_innov, r_pr)?;
             pr_residuals_m.push(pr_innov);
             pseudoranges_used += 1;
@@ -775,6 +822,7 @@ impl Ekf {
             pseudoranges_used,
             dopplers_used,
             rejected_observations,
+            cn0_fallback_count,
             pr_residuals_m,
             doppler_residuals_mps,
         })

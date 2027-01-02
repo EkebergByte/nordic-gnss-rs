@@ -823,6 +823,7 @@ fn compute_phase3_outputs(
                 pseudoranges_used: spp.satellites_used,
                 dopplers_used,
                 rejected_observations: 0,
+                cn0_fallback_count: 0,
                 pr_residuals_m: spp.residuals_m,
                 doppler_residuals_mps: Vec::new(),
             });
@@ -1086,6 +1087,7 @@ fn run_phase3(
                 pseudoranges_used: spp.satellites_used,
                 dopplers_used,
                 rejected_observations: 0,
+                cn0_fallback_count: 0,
                 pr_residuals_m: spp.residuals_m,
                 doppler_residuals_mps: Vec::new(),
             });
