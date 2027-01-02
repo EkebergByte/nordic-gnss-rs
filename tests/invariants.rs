@@ -6,8 +6,9 @@ use std::f64::consts::{FRAC_PI_2, PI, TAU};
 
 use common::{assert_covariance_axioms, satellite_at_az_el, DeterministicRng};
 use nordic_gnss::constants::{
-    GPS_L1_FREQ_HZ, GPS_L1_WAVELENGTH_M, GPS_L2_FREQ_HZ, HALF_WEEK_SECONDS, MAX_EPHEMERIS_AGE_S,
-    MU_GPS, OMEGA_EARTH, SECONDS_PER_WEEK, SPEED_OF_LIGHT,
+    CN0_MAX_DBHZ, CN0_MIN_DBHZ, CN0_SIGMA_A_M2, GPS_L1_FREQ_HZ, GPS_L1_WAVELENGTH_M,
+    GPS_L2_FREQ_HZ, HALF_WEEK_SECONDS, MAX_EPHEMERIS_AGE_S, MU_GPS, OMEGA_EARTH, SECONDS_PER_WEEK,
+    SPEED_OF_LIGHT,
 };
 use nordic_gnss::coords::{
     compute_az_el, ecef_to_enu, ecef_to_geodetic, enu_rotation_matrix, enu_to_ecef,
@@ -27,7 +28,8 @@ use nordic_gnss::solver::{
 };
 use nordic_gnss::time::{wrap_week_diff, GpsTime};
 use nordic_gnss::troposphere::{
-    elevation_weight, saastamoinen_delay, MIN_ELEVATION_WEIGHT, MIN_TROPO_HEIGHT_M,
+    cn0_variance_m2, cn0_weight, combined_variance_m2, elevation_weight, passes_cn0_mask,
+    saastamoinen_delay, MIN_ELEVATION_WEIGHT, MIN_TROPO_HEIGHT_M,
 };
 use nordic_gnss::types::{Enu, Geodetic, SatelliteState, Vec3};
 
@@ -1143,5 +1145,48 @@ fn invariant_klobuchar_axioms() {
         let dk = klobuchar_delay_l1_m(geo, look, tow, &scaled_params).unwrap();
         let lin_tol = 1e-9 * dk.max(floor).max(1.0);
         assert!(((dk - floor) - k * (d1 - floor)).abs() <= lin_tol);
+    }
+}
+
+#[test]
+fn invariant_cn0_weighting_axioms() {
+    let mut rng = DeterministicRng::from_seed(0xC090_7A16_2027_0102);
+    let max_weight = 1.0 / CN0_SIGMA_A_M2;
+
+    for _ in 0..500 {
+        let c1 = rng.next_range_f64(CN0_MIN_DBHZ, CN0_MAX_DBHZ - 1e-3);
+        let c2 = rng.next_range_f64(c1 + 1e-3, CN0_MAX_DBHZ);
+        let el_rad = rng.next_range_f64(0.0, FRAC_PI_2);
+
+        let v1 = cn0_variance_m2(c1).unwrap();
+        let v2 = cn0_variance_m2(c2).unwrap();
+        let w1 = cn0_weight(c1).unwrap();
+        let w2 = cn0_weight(c2).unwrap();
+
+        // Axiom 1: strict positivity, finiteness, and saturation upper bound.
+        assert!(v1.is_finite() && v1 > CN0_SIGMA_A_M2);
+        assert!(v2.is_finite() && v2 > CN0_SIGMA_A_M2);
+        assert!(w1.is_finite() && w1 > 0.0 && w1 <= max_weight);
+        assert!(w2.is_finite() && w2 > 0.0 && w2 <= max_weight);
+
+        // Axiom 2: strict monotonicity.
+        assert!(v1 > v2, "variance not decreasing: v({c1})={v1} <= v({c2})={v2}");
+        assert!(w1 < w2, "weight not increasing: w({c1})={w1} >= w({c2})={w2}");
+
+        // Axiom 3: inverse consistency.
+        assert!((w1 * v1 - 1.0).abs() < 1e-12);
+        assert!((w2 * v2 - 1.0).abs() < 1e-12);
+
+        // Axiom 4: additivity of independent elevation and C/N0 variances.
+        let el_var = 1.0 / elevation_weight(el_rad).unwrap();
+        let combined = combined_variance_m2(el_rad, c1).unwrap();
+        assert!(combined.is_finite() && combined > el_var && combined > v1);
+        assert!((combined - (el_var + v1)).abs() < 1e-12 * combined.max(1.0));
+
+        // Axiom 5: mask predicate monotonicity.
+        let mask = rng.next_range_f64(CN0_MIN_DBHZ, CN0_MAX_DBHZ);
+        if passes_cn0_mask(c1, mask).unwrap() {
+            assert!(passes_cn0_mask(c2, mask).unwrap());
+        }
     }
 }

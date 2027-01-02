@@ -4,6 +4,7 @@ use std::error::Error;
 use std::f64::consts::FRAC_PI_2;
 use std::fmt;
 
+use crate::constants::{CN0_MAX_DBHZ, CN0_MIN_DBHZ, CN0_SIGMA_A_M2, CN0_SIGMA_B_M2};
 use crate::types::Geodetic;
 
 /// Sea-level standard atmospheric pressure [hPa].
@@ -34,6 +35,7 @@ pub enum TroposphereError {
     LatitudeOutOfRange { lat_deg: f64 },
     HeightOutOfRange { height_m: f64 },
     ElevationOutOfRange { elevation_deg: f64 },
+    Cn0OutOfRange { cn0_dbhz: f64 },
 }
 
 impl fmt::Display for TroposphereError {
@@ -58,6 +60,12 @@ impl fmt::Display for TroposphereError {
                 write!(
                     f,
                     "[troposphere] satellite elevation out of [0°, 90°]: {elevation_deg}°"
+                )
+            }
+            Self::Cn0OutOfRange { cn0_dbhz } => {
+                write!(
+                    f,
+                    "[troposphere] C/N0 out of [{CN0_MIN_DBHZ}, {CN0_MAX_DBHZ}] dB-Hz: {cn0_dbhz}"
                 )
             }
         }
@@ -174,4 +182,64 @@ pub fn elevation_weight(elevation_rad: f64) -> Result<f64, TroposphereError> {
         "elevation_weight out of bounds: {weight}"
     );
     Ok(weight)
+}
+
+/// Computes pseudorange variance [m^2] from carrier-to-noise density using the
+/// SIGMA-epsilon model `a + b * 10^(-cn0 / 10)`.
+pub fn cn0_variance_m2(cn0_dbhz: f64) -> Result<f64, TroposphereError> {
+    if !cn0_dbhz.is_finite() {
+        return Err(TroposphereError::NonFiniteInput {
+            context: "cn0_variance_m2",
+        });
+    }
+    if !(CN0_MIN_DBHZ..=CN0_MAX_DBHZ).contains(&cn0_dbhz) {
+        return Err(TroposphereError::Cn0OutOfRange { cn0_dbhz });
+    }
+
+    let variance_m2 = CN0_SIGMA_A_M2 + CN0_SIGMA_B_M2 * 10.0_f64.powf(-cn0_dbhz / 10.0);
+    ensures!(
+        variance_m2.is_finite() && variance_m2 > CN0_SIGMA_A_M2,
+        "cn0_variance_m2 out of bounds: {variance_m2}"
+    );
+    Ok(variance_m2)
+}
+
+/// Computes inverse-variance WLS weight `1 / cn0_variance_m2(cn0)` [1/m^2].
+pub fn cn0_weight(cn0_dbhz: f64) -> Result<f64, TroposphereError> {
+    let variance_m2 = cn0_variance_m2(cn0_dbhz)?;
+    let weight = 1.0 / variance_m2;
+    let max_weight = 1.0 / CN0_SIGMA_A_M2;
+    ensures!(
+        weight.is_finite() && weight > 0.0 && weight <= max_weight,
+        "cn0_weight out of bounds: {weight}"
+    );
+    Ok(weight)
+}
+
+/// Combines independent elevation and C/N0 variance terms [m^2].
+pub fn combined_variance_m2(elevation_rad: f64, cn0_dbhz: f64) -> Result<f64, TroposphereError> {
+    let el_variance_m2 = 1.0 / elevation_weight(elevation_rad)?;
+    let cn0_var_m2 = cn0_variance_m2(cn0_dbhz)?;
+    let total_m2 = el_variance_m2 + cn0_var_m2;
+    ensures!(
+        total_m2.is_finite() && total_m2 > el_variance_m2 && total_m2 > cn0_var_m2,
+        "combined_variance_m2 invalid: {total_m2}"
+    );
+    Ok(total_m2)
+}
+
+/// Returns true when `cn0_dbhz >= mask_dbhz` after validating both bounds.
+pub fn passes_cn0_mask(cn0_dbhz: f64, mask_dbhz: f64) -> Result<bool, TroposphereError> {
+    if !cn0_dbhz.is_finite() || !mask_dbhz.is_finite() {
+        return Err(TroposphereError::NonFiniteInput {
+            context: "passes_cn0_mask",
+        });
+    }
+    if !(CN0_MIN_DBHZ..=CN0_MAX_DBHZ).contains(&cn0_dbhz) {
+        return Err(TroposphereError::Cn0OutOfRange { cn0_dbhz });
+    }
+    if !(CN0_MIN_DBHZ..=CN0_MAX_DBHZ).contains(&mask_dbhz) {
+        return Err(TroposphereError::Cn0OutOfRange { cn0_dbhz: mask_dbhz });
+    }
+    Ok(cn0_dbhz >= mask_dbhz)
 }

@@ -6,6 +6,7 @@ use std::f64::consts::{FRAC_PI_2, PI, TAU};
 
 use common::{satellite_at_az_el, synthetic_ephemeris_constellation};
 use nordic_gnss::constants::{
+    CN0_MAX_DBHZ, CN0_MIN_DBHZ, CN0_SIGMA_A_M2, CN0_SIGMA_B_M2, DEFAULT_CN0_MASK_DBHZ,
     GPS_L1_FREQ_HZ, GPS_L1_WAVELENGTH_M, GPS_L2_FREQ_HZ, HALF_WEEK_SECONDS, MU_GPS, OMEGA_EARTH,
     RELATIVITY_F, SECONDS_PER_WEEK, SPEED_OF_LIGHT, WGS84_A, WGS84_B, WGS84_E2,
 };
@@ -42,8 +43,8 @@ use nordic_gnss::solver::{
 };
 use nordic_gnss::time::{wrap_week_diff, GpsTime, TimeError};
 use nordic_gnss::troposphere::{
-    elevation_weight, saastamoinen_delay, TroposphereError, MIN_ELEVATION_WEIGHT,
-    MIN_TROPO_HEIGHT_M,
+    cn0_variance_m2, cn0_weight, combined_variance_m2, elevation_weight, passes_cn0_mask,
+    saastamoinen_delay, TroposphereError, MIN_ELEVATION_WEIGHT, MIN_TROPO_HEIGHT_M,
 };
 use nordic_gnss::types::{Enu, EpochSolution, Geodetic, SatelliteState, Vec3};
 
@@ -1892,4 +1893,72 @@ fn regression_parse_klobuchar_header() {
         parse_klobuchar_str(corrupt),
         Err(RinexError::ParseError { .. })
     ));
+}
+
+#[test]
+fn regression_cn0_variance_weight_and_mask_boundaries() {
+    let var_20 = cn0_variance_m2(20.0).unwrap();
+    let expected_20 = CN0_SIGMA_A_M2 + CN0_SIGMA_B_M2 * 10.0_f64.powf(-2.0);
+    assert!((var_20 - expected_20).abs() < 1e-12);
+    assert!((cn0_weight(20.0).unwrap() - 1.0 / expected_20).abs() < 1e-12);
+
+    let var_0 = cn0_variance_m2(CN0_MIN_DBHZ).unwrap();
+    assert!((var_0 - (CN0_SIGMA_A_M2 + CN0_SIGMA_B_M2)).abs() < 1e-12);
+
+    let var_max = cn0_variance_m2(CN0_MAX_DBHZ).unwrap();
+    assert!(var_max > CN0_SIGMA_A_M2 && var_max < var_20);
+
+    // Mask boundary check: exact equality passes, below fails.
+    let mask = DEFAULT_CN0_MASK_DBHZ;
+    assert_eq!(passes_cn0_mask(mask - 1e-12, mask).unwrap(), false);
+    assert_eq!(passes_cn0_mask(mask, mask).unwrap(), true);
+    assert_eq!(passes_cn0_mask(mask + 1e-12, mask).unwrap(), true);
+    assert_eq!(passes_cn0_mask(CN0_MIN_DBHZ, CN0_MIN_DBHZ).unwrap(), true);
+    assert_eq!(passes_cn0_mask(CN0_MAX_DBHZ, CN0_MAX_DBHZ).unwrap(), true);
+
+    // Out-of-range and non-finite inputs fail explicitly.
+    for bad in [-0.01, CN0_MAX_DBHZ + 0.01, -1000.0, 1000.0] {
+        assert!(matches!(
+            cn0_variance_m2(bad),
+            Err(TroposphereError::Cn0OutOfRange { .. })
+        ));
+        assert!(matches!(
+            cn0_weight(bad),
+            Err(TroposphereError::Cn0OutOfRange { .. })
+        ));
+        assert!(matches!(
+            combined_variance_m2(0.5, bad),
+            Err(TroposphereError::Cn0OutOfRange { .. })
+        ));
+        assert!(matches!(
+            passes_cn0_mask(bad, mask),
+            Err(TroposphereError::Cn0OutOfRange { .. })
+        ));
+        assert!(matches!(
+            passes_cn0_mask(mask, bad),
+            Err(TroposphereError::Cn0OutOfRange { .. })
+        ));
+    }
+
+    for nf in [f64::NAN, f64::INFINITY, f64::NEG_INFINITY] {
+        assert!(matches!(
+            cn0_variance_m2(nf),
+            Err(TroposphereError::NonFiniteInput { .. })
+        ));
+        assert!(matches!(
+            cn0_weight(nf),
+            Err(TroposphereError::NonFiniteInput { .. })
+        ));
+        assert!(matches!(
+            passes_cn0_mask(nf, mask),
+            Err(TroposphereError::NonFiniteInput { .. })
+        ));
+        assert!(matches!(
+            passes_cn0_mask(mask, nf),
+            Err(TroposphereError::NonFiniteInput { .. })
+        ));
+    }
+
+    let msg = TroposphereError::Cn0OutOfRange { cn0_dbhz: 99.0 }.to_string();
+    assert!(msg.starts_with("[troposphere]"), "unexpected Display output: {msg}");
 }
