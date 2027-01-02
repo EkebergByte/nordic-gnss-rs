@@ -106,3 +106,22 @@ pub const SURFACE_RADIUS_THRESHOLD_M: f64 = 1_000_000.0;
 
 /// Maximum acceptable geometric PDOP before rejecting an epoch as ill-conditioned.
 pub const MAX_ACCEPTABLE_PDOP: f64 = 1_000.0;
+
+// ---------------------------------------------------------------------------
+// C/N0 SIGMA-epsilon weighting and mask constants
+// ---------------------------------------------------------------------------
+
+/// Constant zenith code variance floor `a` in SIGMA-epsilon model [m^2].
+pub const CN0_SIGMA_A_M2: f64 = 0.25;
+
+/// Signal-dependent scale factor `b` in SIGMA-epsilon model `a + b * 10^(-cn0/10)` [m^2].
+pub const CN0_SIGMA_B_M2: f64 = 10_000.0;
+
+/// Lower valid bound for carrier-to-noise density ratio [dB-Hz].
+pub const CN0_MIN_DBHZ: f64 = 0.0;
+
+/// Upper valid bound for carrier-to-noise density ratio [dB-Hz].
+pub const CN0_MAX_DBHZ: f64 = 65.0;
+
+/// Default minimum C/N0 mask for dynamic/noisy receivers [dB-Hz].
+pub const DEFAULT_CN0_MASK_DBHZ: f64 = 20.0;

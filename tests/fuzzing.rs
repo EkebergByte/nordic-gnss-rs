@@ -19,7 +19,10 @@ use nordic_gnss::rinex::{
 };
 use nordic_gnss::solver::invert_4x4;
 use nordic_gnss::time::{wrap_week_diff, GpsTime};
-use nordic_gnss::troposphere::{elevation_weight, saastamoinen_delay};
+use nordic_gnss::troposphere::{
+    cn0_variance_m2, cn0_weight, combined_variance_m2, elevation_weight, passes_cn0_mask,
+    saastamoinen_delay,
+};
 use nordic_gnss::types::{Geodetic, Vec3};
 
 const SEED_OBS_FUZZ: u64 = 0xF00D_0001_CAFE_BABE;
@@ -386,6 +389,16 @@ fn fuzz_bit_level_ieee754_extremes_on_math_core() {
         if let Ok(w) = elevation_weight(x) {
             assert!(w.is_finite() && w > 0.0 && w <= 1.0, "elevation_weight invalid for bits={bits:#x}");
         }
+        if let Ok(v) = cn0_variance_m2(x) {
+            assert!(v.is_finite() && v > 0.0, "cn0_variance_m2 invalid for bits={bits:#x}");
+        }
+        if let Ok(w) = cn0_weight(x) {
+            assert!(w.is_finite() && w > 0.0, "cn0_weight invalid for bits={bits:#x}");
+        }
+        if let Ok(cv) = combined_variance_m2(x, x) {
+            assert!(cv.is_finite() && cv > 0.0, "combined_variance_m2 invalid for bits={bits:#x}");
+        }
+        let _ = passes_cn0_mask(x, x);
         if let Ok(r) = rmse(&[x, -x]) {
             assert!(r.is_finite() && r >= 0.0, "rmse invalid for bits={bits:#x}");
         }
