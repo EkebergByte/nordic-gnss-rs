@@ -382,6 +382,8 @@ fn invariant_solver_matrix_inversion_and_wls_roundtrips() {
         use_ionosphere_free: false,
         klobuchar: None,
         use_elevation_weights: true,
+        min_cn0_dbhz: None,
+        use_cn0_weights: false,
     };
 
     for _ in 0..(SOLVER_SCENARIO_SAMPLES / 4) {
